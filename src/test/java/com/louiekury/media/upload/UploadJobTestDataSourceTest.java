@@ -1,0 +1,54 @@
+package com.louiekury.media.upload;
+
+import org.junit.jupiter.api.Test;
+import java.lang.reflect.Proxy;
+import java.sql.*;
+import java.util.Properties;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Logger;
+import static org.junit.jupiter.api.Assertions.*;
+
+class UploadJobTestDataSourceTest {
+    @Test void selectsIsolatedCatalogWithAndWithoutUrlDatabase() throws Exception {
+        for (String url : new String[]{"jdbc:fake://localhost:13306", "jdbc:fake://localhost:13306/mysql?x=1"}) {
+            var catalog = new AtomicReference<String>();
+            Driver driver = driver(catalog, new AtomicBoolean(), false);
+            DriverManager.registerDriver(driver);
+            try {
+                var ds = new UploadJobMySqlTest.TestDataSource(url, "u", "p", "media_test_example");
+                try (Connection ignored = ds.getConnection()) { assertEquals("media_test_example", catalog.get()); }
+            } finally { DriverManager.deregisterDriver(driver); }
+        }
+    }
+
+    @Test void closesConnectionWhenCatalogSelectionFails() throws Exception {
+        var closed = new AtomicBoolean();
+        Driver driver = driver(new AtomicReference<>(), closed, true);
+        DriverManager.registerDriver(driver);
+        try {
+            var ds = new UploadJobMySqlTest.TestDataSource("jdbc:fake://localhost:13306", "u", "p", "media_test_example");
+            assertThrows(SQLException.class, ds::getConnection);
+            assertTrue(closed.get());
+        } finally { DriverManager.deregisterDriver(driver); }
+    }
+
+    private static Driver driver(AtomicReference<String> catalog, AtomicBoolean closed, boolean fail) {
+        return new Driver() {
+            public Connection connect(String url, Properties info) {
+                if (!acceptsURL(url)) return null;
+                return (Connection) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{Connection.class}, (p, m, a) -> {
+                    if (m.getName().equals("setCatalog")) { if (fail) throw new SQLException("catalog failed"); catalog.set((String) a[0]); }
+                    if (m.getName().equals("close")) closed.set(true);
+                    return null;
+                });
+            }
+            public boolean acceptsURL(String url) { return url.startsWith("jdbc:fake:"); }
+            public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) { return new DriverPropertyInfo[0]; }
+            public int getMajorVersion() { return 1; }
+            public int getMinorVersion() { return 0; }
+            public boolean jdbcCompliant() { return false; }
+            public Logger getParentLogger() { return Logger.getGlobal(); }
+        };
+    }
+}
