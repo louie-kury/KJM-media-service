@@ -9,7 +9,11 @@ import java.util.Objects;
 import java.util.UUID;
 
 public record UploadJob(UUID jobId, String objectKey, UUID uploaderId, MediaUsage usage,
-                        Instant createdAt, Instant updatedAt) {
+                        Instant createdAt, Instant updatedAt, String fileName, String contentType, Long fileSize) {
+    public UploadJob(UUID jobId, String objectKey, UUID uploaderId, MediaUsage usage, Instant createdAt, Instant updatedAt) {
+        this(jobId, objectKey, uploaderId, usage, createdAt, updatedAt, null, null, null);
+    }
+
     public UploadJob {
         Objects.requireNonNull(jobId, "jobId");
         Objects.requireNonNull(uploaderId, "uploaderId");
@@ -22,6 +26,16 @@ public record UploadJob(UUID jobId, String objectKey, UUID uploaderId, MediaUsag
         }
         validateTime(createdAt);
         validateTime(updatedAt);
+        if (fileName != null || contentType != null || fileSize != null) {
+            if (fileName == null || fileName.isBlank() || fileName.codePointCount(0, fileName.length()) > 255
+                    || !StandardCharsets.UTF_8.newEncoder().canEncode(fileName)) {
+                throw new IllegalArgumentException("invalid file name");
+            }
+            if (contentType == null || contentType.isBlank() || contentType.length() > 100
+                    || fileSize == null || fileSize <= 0) {
+                throw new IllegalArgumentException("invalid upload file metadata");
+            }
+        }
     }
 
     private static void validateTime(Instant time) {

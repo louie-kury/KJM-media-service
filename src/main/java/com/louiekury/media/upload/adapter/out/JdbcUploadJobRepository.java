@@ -25,7 +25,11 @@ public class JdbcUploadJobRepository implements UploadJobRepository {
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
             try {
-                try (var statement = connection.prepareStatement("INSERT INTO upload_job (job_uuid, object_key, uploader_uuid, media_usage, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+                try (var statement = connection.prepareStatement("""
+                        INSERT INTO upload_job (job_uuid, object_key, uploader_uuid, media_usage, status,
+                                                created_at, updated_at, file_name, content_type, file_size)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """)) {
                     statement.setBytes(1, uuidBytes(job.jobId()));
                     statement.setBytes(2, job.objectKey().getBytes(StandardCharsets.UTF_8));
                     statement.setBytes(3, uuidBytes(job.uploaderId()));
@@ -33,6 +37,9 @@ public class JdbcUploadJobRepository implements UploadJobRepository {
                     statement.setString(5, job.status());
                     statement.setObject(6, LocalDateTime.ofInstant(job.createdAt(), ZoneOffset.UTC));
                     statement.setObject(7, LocalDateTime.ofInstant(job.updatedAt(), ZoneOffset.UTC));
+                    statement.setString(8, job.fileName());
+                    statement.setString(9, job.contentType());
+                    statement.setObject(10, job.fileSize(), java.sql.Types.BIGINT);
                     statement.executeUpdate();
                 }
                 connection.commit();
@@ -49,7 +56,11 @@ public class JdbcUploadJobRepository implements UploadJobRepository {
     public Optional<UploadJob> findById(UUID jobId) {
         Objects.requireNonNull(jobId);
         try (Connection connection = dataSource.getConnection();
-             var statement = connection.prepareStatement("SELECT job_uuid, object_key, uploader_uuid, media_usage, status, created_at, updated_at FROM upload_job WHERE job_uuid = ?")) {
+             var statement = connection.prepareStatement("""
+                     SELECT job_uuid, object_key, uploader_uuid, media_usage, status, created_at, updated_at,
+                            file_name, content_type, file_size
+                       FROM upload_job WHERE job_uuid = ?
+                     """)) {
             statement.setBytes(1, uuidBytes(jobId));
             try (var result = statement.executeQuery()) {
                 if (!result.next()) return Optional.empty();
@@ -58,7 +69,8 @@ public class JdbcUploadJobRepository implements UploadJobRepository {
                         new String(result.getBytes("object_key"), StandardCharsets.UTF_8),
                         uuid(result.getBytes("uploader_uuid")), MediaUsage.valueOf(result.getString("media_usage")),
                         result.getObject("created_at", LocalDateTime.class).toInstant(ZoneOffset.UTC),
-                        result.getObject("updated_at", LocalDateTime.class).toInstant(ZoneOffset.UTC)));
+                        result.getObject("updated_at", LocalDateTime.class).toInstant(ZoneOffset.UTC),
+                        result.getString("file_name"), result.getString("content_type"), result.getObject("file_size", Long.class)));
             }
         } catch (SQLException e) {
             throw new UploadJobPersistenceException("Failed to find upload job", e);
