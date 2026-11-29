@@ -2,8 +2,12 @@ package com.louiekury.media.storage.adapter.out;
 
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
+import com.louiekury.media.storage.application.port.out.MediaObjectReader;
 import com.louiekury.media.storage.application.port.out.MediaObjectStorage;
 import com.louiekury.media.validation.domain.MediaType;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.Objects;
 import software.amazon.awssdk.core.exception.SdkClientException;
@@ -11,9 +15,10 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3ClientBuilder;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 
-public class S3MediaObjectStorage implements MediaObjectStorage, AutoCloseable {
+public class S3MediaObjectStorage implements MediaObjectStorage, MediaObjectReader, AutoCloseable {
     private final S3Client client;
     private final String bucket;
 
@@ -25,9 +30,56 @@ public class S3MediaObjectStorage implements MediaObjectStorage, AutoCloseable {
     }
 
     @Override
+    public InputStream get(String key) {
+        if (key == null || key.isBlank()) throw new IllegalArgumentException("key is required");
+        try {
+            var response = client.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build());
+            return new FilterInputStream(response) {
+                private boolean complete;
+                private boolean closed;
+
+                @Override
+                public int read() throws IOException {
+                    int result = in.read();
+                    if (result == -1) complete = true;
+                    return result;
+                }
+
+                @Override
+                public int read(byte[] bytes, int offset, int length) throws IOException {
+                    int result = in.read(bytes, offset, length);
+                    if (result == -1) complete = true;
+                    return result;
+                }
+
+                @Override
+                public void close() throws IOException {
+                    if (closed) return;
+                    closed = true;
+                    if (complete) response.close();
+                    else response.abort();
+                }
+            };
+        } catch (S3Exception error) {
+            String code = error.awsErrorDetails() == null ? null : error.awsErrorDetails().errorCode();
+            StorageFailure failure = error.statusCode() == 404 && "NoSuchKey".equals(code)
+                    ? StorageFailure.OBJECT_NOT_FOUND : StorageFailure.STORAGE_READ_ERROR;
+            throw new StorageException(failure, key, error);
+        } catch (SdkClientException error) {
+            throw new StorageException(StorageFailure.STORAGE_READ_ERROR, key, error);
+        }
+    }
+
+    @Override
     public void put(String key, Path file, MediaType type, long size) {
-        PutObjectRequest request = PutObjectRequest.builder().bucket(bucket).key(key)
-                .ifNoneMatch("*").contentType(type.getMimeType()).contentLength(size).build();
+        PutObjectRequest request = PutObjectRequest
+        .builder()
+        .bucket(bucket)
+        .key(key)
+        .ifNoneMatch("*")
+        .contentType(type.getMimeType())
+        .contentLength(size)
+        .build();
         try {
             client.putObject(request, RequestBody.fromFile(file));
         } catch (S3Exception error) {
