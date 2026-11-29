@@ -157,6 +157,52 @@ class S3MediaObjectReadTest {
         } finally { release.countDown(); server.stop(0); }
     }
 
+    @Test void closeDoesNotWaitForStalledBodyAndReleasesConnection() throws Exception {
+        var release = new CountDownLatch(1);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var serverThreads = Executors.newCachedThreadPool();
+        var caller = Executors.newSingleThreadExecutor();
+        server.setExecutor(serverThreads);
+        server.createContext("/", exchange -> {
+            try {
+                if (exchange.getRequestURI().getPath().endsWith("/stalled")) {
+                    exchange.sendResponseHeaders(200, 1024 * 1024);
+                    exchange.getResponseBody().write(42);
+                    exchange.getResponseBody().flush();
+                    release.await(10, TimeUnit.SECONDS);
+                } else {
+                    exchange.sendResponseHeaders(200, 1);
+                    exchange.getResponseBody().write(7);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally { exchange.close(); }
+        });
+        server.start();
+        var storage = new S3MediaObjectStorage(S3Client.builder()
+                .endpointOverride(URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
+                .region(Region.US_EAST_1).forcePathStyle(true)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                .httpClientBuilder(software.amazon.awssdk.http.apache.ApacheHttpClient.builder()
+                        .maxConnections(1).connectionAcquisitionTimeout(Duration.ofSeconds(2))), "bucket");
+        try {
+            var stream = storage.get("stalled");
+            assertEquals(42, stream.read());
+            var close = caller.submit(() -> { stream.close(); return null; });
+            close.get(2, TimeUnit.SECONDS);
+            assertEquals(1, release.getCount(), "server must still be stalled while closing");
+            try (var second = storage.get("next")) {
+                assertEquals(7, second.read());
+            }
+        } finally {
+            release.countDown();
+            caller.shutdownNow();
+            server.stop(0);
+            storage.close();
+            serverThreads.shutdownNow();
+        }
+    }
+
     private static S3MediaObjectStorage storage(URI endpoint, String bucket) {
         return new S3MediaObjectStorage(S3Client.builder().endpointOverride(endpoint)
                 .region(Region.US_EAST_1).forcePathStyle(true)

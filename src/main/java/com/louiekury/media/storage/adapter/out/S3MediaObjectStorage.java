@@ -5,6 +5,8 @@ import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.port.out.MediaObjectReader;
 import com.louiekury.media.storage.application.port.out.MediaObjectStorage;
 import com.louiekury.media.validation.domain.MediaType;
+import java.io.FilterInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.Objects;
@@ -31,7 +33,33 @@ public class S3MediaObjectStorage implements MediaObjectStorage, MediaObjectRead
     public InputStream get(String key) {
         if (key == null || key.isBlank()) throw new IllegalArgumentException("key is required");
         try {
-            return client.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build());
+            var response = client.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build());
+            return new FilterInputStream(response) {
+                private boolean complete;
+                private boolean closed;
+
+                @Override
+                public int read() throws IOException {
+                    int result = in.read();
+                    if (result == -1) complete = true;
+                    return result;
+                }
+
+                @Override
+                public int read(byte[] bytes, int offset, int length) throws IOException {
+                    int result = in.read(bytes, offset, length);
+                    if (result == -1) complete = true;
+                    return result;
+                }
+
+                @Override
+                public void close() throws IOException {
+                    if (closed) return;
+                    closed = true;
+                    if (complete) response.close();
+                    else response.abort();
+                }
+            };
         } catch (S3Exception error) {
             String code = error.awsErrorDetails() == null ? null : error.awsErrorDetails().errorCode();
             StorageFailure failure = error.statusCode() == 404 && "NoSuchKey".equals(code)
