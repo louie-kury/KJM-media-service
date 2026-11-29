@@ -14,14 +14,14 @@ Windows에서 테스트:
 
 실제 MySQL 통합 테스트는 위 명령에서 제외되며 별도로 실행합니다. 테스트는 접속한 서버에 임의 이름의 `media_test_...` 데이터베이스를 생성하고 그 안에서 마이그레이션과 테이블 읽기·쓰기 등을 실행한 뒤 데이터베이스를 삭제합니다. **애플리케이션 데이터가 없는 격리된 테스트 전용 MySQL 서버**를 사용하세요. 테스트 계정에는 해당 임시 데이터베이스의 `CREATE`·`DROP`과 내부 테이블 생성·조회·삽입 등 테스트에 필요한 권한이 필요합니다. 강제 종료 등으로 정리가 중단되면 임시 데이터베이스가 남을 수 있습니다.
 
-필수 환경 변수는 `MEDIA_TEST_JDBC_URL`(접속 가능한 기존 데이터베이스 이름이 포함된 JDBC URL), `MEDIA_TEST_DB_USER`, `MEDIA_TEST_DB_PASSWORD`입니다. 아래 예시의 주소와 사용자 이름은 테스트 환경에 맞게 바꾸세요. 비밀번호는 입력 중 화면에 표시되지 않으며, 기존 프로세스 환경 변수는 실행 후 복원합니다.
+필수 환경 변수는 `MEDIA_TEST_JDBC_URL`, `MEDIA_TEST_DB_USER`, `MEDIA_TEST_DB_PASSWORD`입니다. JDBC URL에 기존 데이터베이스 이름은 선택 사항입니다. 예를 들어 이름이 없는 `jdbc:mysql://127.0.0.1:3306/` 또는 기존 데이터베이스를 지정한 `jdbc:mysql://127.0.0.1:3306/mysql`을 사용할 수 있습니다. 아래 예시의 주소와 사용자 이름은 테스트 환경에 맞게 바꾸세요. 비밀번호는 입력 중 화면에 표시되지 않으며, 기존 프로세스 환경 변수는 실행 후 복원합니다.
 
 ```powershell
 $previousMediaTestUrl = $env:MEDIA_TEST_JDBC_URL
 $previousMediaTestUser = $env:MEDIA_TEST_DB_USER
 $previousMediaTestPassword = $env:MEDIA_TEST_DB_PASSWORD
 try {
-    $env:MEDIA_TEST_JDBC_URL = 'jdbc:mysql://127.0.0.1:3306/mysql'
+    $env:MEDIA_TEST_JDBC_URL = 'jdbc:mysql://127.0.0.1:3306/'
     $env:MEDIA_TEST_DB_USER = 'media_test_user'
     $secureMediaTestPassword = Read-Host 'MySQL 테스트 계정 비밀번호' -AsSecureString
     $mediaTestCredential = [System.Management.Automation.PSCredential]::new('media_test_user', $secureMediaTestPassword)
