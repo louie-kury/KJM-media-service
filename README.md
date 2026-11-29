@@ -12,6 +12,31 @@ Windows에서 테스트:
 
 이 명령은 파일 검사·저장·읽기의 테스트와 로컬 통신 장애 테스트, 테스트 전용 S3Mock을 사용한 AWS SDK 저장·조회·키 충돌 테스트를 실행합니다. 테스트 결과는 `build/reports/tests/test/index.html`에서 확인할 수 있습니다. S3Mock은 테스트 의존성으로 실행되며 별도 S3 서버나 실제 AWS 자격 증명은 필요하지 않습니다.
 
+실제 MySQL 통합 테스트는 위 명령에서 제외되며 별도로 실행합니다. 테스트는 접속한 서버에 임의 이름의 `media_test_...` 데이터베이스를 생성하고 그 안에서 마이그레이션과 테이블 읽기·쓰기 등을 실행한 뒤 데이터베이스를 삭제합니다. **애플리케이션 데이터가 없는 격리된 테스트 전용 MySQL 서버**를 사용하세요. 테스트 계정에는 해당 임시 데이터베이스의 `CREATE`·`DROP`과 내부 테이블 생성·조회·삽입 등 테스트에 필요한 권한이 필요합니다. 강제 종료 등으로 정리가 중단되면 임시 데이터베이스가 남을 수 있습니다.
+
+필수 환경 변수는 `MEDIA_TEST_JDBC_URL`(접속 가능한 기존 데이터베이스 이름이 포함된 JDBC URL), `MEDIA_TEST_DB_USER`, `MEDIA_TEST_DB_PASSWORD`입니다. 아래 예시의 주소와 사용자 이름은 테스트 환경에 맞게 바꾸세요. 비밀번호는 입력 중 화면에 표시되지 않으며, 기존 프로세스 환경 변수는 실행 후 복원합니다.
+
+```powershell
+$previousMediaTestUrl = $env:MEDIA_TEST_JDBC_URL
+$previousMediaTestUser = $env:MEDIA_TEST_DB_USER
+$previousMediaTestPassword = $env:MEDIA_TEST_DB_PASSWORD
+try {
+    $env:MEDIA_TEST_JDBC_URL = 'jdbc:mysql://127.0.0.1:3306/mysql'
+    $env:MEDIA_TEST_DB_USER = 'media_test_user'
+    $secureMediaTestPassword = Read-Host 'MySQL 테스트 계정 비밀번호' -AsSecureString
+    $mediaTestCredential = [System.Management.Automation.PSCredential]::new('media_test_user', $secureMediaTestPassword)
+    $env:MEDIA_TEST_DB_PASSWORD = $mediaTestCredential.GetNetworkCredential().Password
+    .\gradlew.bat mysqlTest
+} finally {
+    $env:MEDIA_TEST_JDBC_URL = $previousMediaTestUrl
+    $env:MEDIA_TEST_DB_USER = $previousMediaTestUser
+    $env:MEDIA_TEST_DB_PASSWORD = $previousMediaTestPassword
+    Remove-Variable secureMediaTestPassword, mediaTestCredential -ErrorAction SilentlyContinue
+}
+```
+
+결과는 `build/reports/tests/mysqlTest/index.html`에서 확인합니다. 환경 변수 누락이나 연결·권한 오류가 발생하면 테스트는 실패합니다.
+
 JPEG, PNG, WebP 및 게시글용 MP4의 기본 식별 정보와 실제 읽은 크기를 확인합니다. 파일 전체의 안전성이나 재생 가능성은 보장하지 않습니다. 검사 도중 출력된 데이터는 임시 데이터이며 호출자가 실패 시 폐기해야 합니다.
 
 저장 서비스는 검사한 임시 파일을 조건부 단일 PUT으로 전송하고 임시 파일을 정리합니다. 입력 스트림은 호출자가 닫습니다. S3 요청은 전용 클라이언트에서 한 번만 시도하며 결과가 불명확하면 키와 함께 오류를 반환합니다. 이를 복구할 영속 기록과 DB 연계가 없으므로 공개 업로드에는 연결하지 않습니다. 저장 성공 후 임시 파일 정리가 실패하면 저장 결과를 포함한 별도 오류를 반환합니다. 권한 검사는 후속 작업입니다.

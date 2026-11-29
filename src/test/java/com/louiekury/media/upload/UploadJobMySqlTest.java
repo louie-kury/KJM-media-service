@@ -1,6 +1,7 @@
 package com.louiekury.media.upload;
 
 import com.louiekury.media.upload.adapter.out.JdbcUploadJobRepository;
+import com.louiekury.media.upload.adapter.out.UploadJobPersistenceException;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.validation.domain.MediaUsage;
 import org.junit.jupiter.api.Test;
@@ -19,14 +20,13 @@ class UploadJobMySqlTest {
         String url = required("MEDIA_TEST_JDBC_URL");
         String user = required("MEDIA_TEST_DB_USER");
         String password = required("MEDIA_TEST_DB_PASSWORD");
-        var ds = new TestDataSource(url, user, password);
+        var ds = new TestDataSource(url, user, password, null);
         String schema = "media_test_" + UUID.randomUUID().toString().replace("-", "");
         try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
             s.execute("CREATE DATABASE `" + schema + "`");
         }
         try {
-            String schemaUrl = url.replaceFirst("(/[^/?]*)(\\?.*)?$", "/" + schema + "$2");
-            var isolated = new TestDataSource(schemaUrl, user, password);
+            var isolated = new TestDataSource(url, user, password, schema);
             String sql;
             try (var in = getClass().getResourceAsStream("/db/migration/V1__create_upload_job.sql")) {
                 assertNotNull(in);
@@ -52,22 +52,39 @@ class UploadJobMySqlTest {
                 assertTrue(result.next());
                 assertEquals(0, result.getInt(1));
             }
-            assertThrows(RuntimeException.class, () -> repository.create(job));
+            var duplicateId = new UploadJob(job.jobId(), "different-" + UUID.randomUUID(), job.uploaderId(), job.usage(), time, time);
+            assertDuplicate(() -> repository.create(duplicateId));
             var duplicateKey = new UploadJob(UUID.randomUUID(), job.objectKey(), job.uploaderId(), job.usage(), time, time);
-            assertThrows(RuntimeException.class, () -> repository.create(duplicateKey));
+            assertDuplicate(() -> repository.create(duplicateKey));
             var first = new UploadJob(UUID.randomUUID(), "race", job.uploaderId(), job.usage(), time, time);
             var second = new UploadJob(UUID.randomUUID(), "race", job.uploaderId(), job.usage(), time, time);
             var start = new CountDownLatch(1);
             var pool = Executors.newFixedThreadPool(2);
             try {
-                Callable<Boolean> a = () -> { start.await(); try { repository.create(first); return true; } catch (RuntimeException e) { return false; } };
-                Callable<Boolean> b = () -> { start.await(); try { repository.create(second); return true; } catch (RuntimeException e) { return false; } };
+                Callable<SQLException> a = () -> { start.await(); try { repository.create(first); return null; } catch (UploadJobPersistenceException e) { return sqlCause(e); } };
+                Callable<SQLException> b = () -> { start.await(); try { repository.create(second); return null; } catch (UploadJobPersistenceException e) { return sqlCause(e); } };
                 var f1 = pool.submit(a); var f2 = pool.submit(b); start.countDown();
-                assertNotEquals(f1.get(15, TimeUnit.SECONDS), f2.get(15, TimeUnit.SECONDS));
+                SQLException result1 = f1.get(15, TimeUnit.SECONDS), result2 = f2.get(15, TimeUnit.SECONDS);
+                assertTrue((result1 == null) ^ (result2 == null), "exactly one writer must succeed");
+                assertEquals(1062, (result1 == null ? result2 : result1).getErrorCode());
+                assertEquals(result1 == null, repository.findById(first.jobId()).isPresent());
+                assertEquals(result2 == null, repository.findById(second.jobId()).isPresent());
+                try (Connection c = isolated.getConnection(); PreparedStatement s = c.prepareStatement("SELECT COUNT(*) FROM upload_job WHERE object_key = ?")) {
+                    s.setBytes(1, "race".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    try (ResultSet rows = s.executeQuery()) { assertTrue(rows.next()); assertEquals(1, rows.getInt(1)); }
+                }
             } finally { pool.shutdownNow(); }
         } finally {
             try (Connection c = ds.getConnection(); Statement s = c.createStatement()) { s.execute("DROP DATABASE `" + schema + "`"); }
         }
+    }
+
+    private static void assertDuplicate(org.junit.jupiter.api.function.Executable action) {
+        var exception = assertThrows(UploadJobPersistenceException.class, action);
+        assertEquals(1062, sqlCause(exception).getErrorCode());
+    }
+    private static SQLException sqlCause(UploadJobPersistenceException exception) {
+        return assertInstanceOf(SQLException.class, exception.getCause());
     }
 
     private static String required(String name) {
@@ -75,9 +92,18 @@ class UploadJobMySqlTest {
         if (value == null || value.isBlank()) throw new IllegalStateException(name + " is required for isolated MySQL test");
         return value;
     }
-    private record TestDataSource(String url, String user, String password) implements DataSource {
-        public Connection getConnection() throws SQLException { return DriverManager.getConnection(url, user, password); }
-        public Connection getConnection(String u, String p) throws SQLException { return DriverManager.getConnection(url, u, p); }
+    record TestDataSource(String url, String user, String password, String catalog) implements DataSource {
+        public Connection getConnection() throws SQLException { return getConnection(user, password); }
+        public Connection getConnection(String u, String p) throws SQLException {
+            Connection connection = DriverManager.getConnection(url, u, p);
+            try {
+                if (catalog != null) connection.setCatalog(catalog);
+                return connection;
+            } catch (SQLException | RuntimeException error) {
+                try { connection.close(); } catch (SQLException closeError) { error.addSuppressed(closeError); }
+                throw error;
+            }
+        }
         public PrintWriter getLogWriter() { return null; }
         public void setLogWriter(PrintWriter out) { }
         public void setLoginTimeout(int seconds) { }
