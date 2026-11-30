@@ -2,6 +2,7 @@ package com.louiekury.media.upload;
 
 import com.louiekury.media.upload.adapter.out.JdbcUploadJobRepository;
 import com.louiekury.media.upload.adapter.out.UploadJobPersistenceException;
+import com.louiekury.media.upload.application.port.out.UploadJobCursor;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.validation.domain.MediaUsage;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,57 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UploadJobJdbcFailureTest {
+    @Test void invalidCutoffIsRejectedBeforeConnecting() {
+        var connected = new AtomicBoolean();
+        DataSource ds = proxy(DataSource.class, name -> {
+            if (name.equals("getConnection")) {
+                connected.set(true);
+                throw new SQLException("connection failed");
+            }
+            return null;
+        });
+        var repository = new JdbcUploadJobRepository(ds);
+        for (Instant invalid : new Instant[]{Instant.MIN, Instant.MAX,
+                Instant.parse("0999-12-31T23:59:59.999999Z"), Instant.parse("+10000-01-01T00:00:00Z")}) {
+            connected.set(false);
+            assertThrows(IllegalArgumentException.class, () -> repository.findPreparedBefore(invalid, 1, null));
+            assertFalse(connected.get(), "invalid cutoff must not connect");
+        }
+        for (Instant valid : new Instant[]{Instant.parse("1000-01-01T00:00:00Z"),
+                Instant.parse("9999-12-31T23:59:59.999999999Z")}) {
+            connected.set(false);
+            assertThrows(UploadJobPersistenceException.class, () -> repository.findPreparedBefore(valid, 1, null));
+            assertTrue(connected.get(), "valid cutoff reaches the connection");
+        }
+    }
+
+    @Test void invalidCursorTimeIsRejectedBeforeConnecting() {
+        var connected = new AtomicBoolean();
+        DataSource ds = proxy(DataSource.class, name -> {
+            if (name.equals("getConnection")) {
+                connected.set(true);
+                throw new SQLException("connection failed");
+            }
+            return null;
+        });
+        var repository = new JdbcUploadJobRepository(ds);
+        Instant cutoff = Instant.parse("2026-11-29T12:00:00Z");
+        for (Instant invalid : new Instant[]{Instant.MIN, Instant.MAX.truncatedTo(java.time.temporal.ChronoUnit.MICROS),
+                Instant.parse("0999-12-31T23:59:59.999999Z"), Instant.parse("+10000-01-01T00:00:00Z")}) {
+            connected.set(false);
+            assertThrows(IllegalArgumentException.class, () -> repository.findPreparedBefore(cutoff, 1,
+                    new UploadJobCursor(invalid, UUID.randomUUID())));
+            assertFalse(connected.get(), "invalid cursor must not connect");
+        }
+        for (Instant valid : new Instant[]{Instant.parse("1000-01-01T00:00:00Z"),
+                Instant.parse("9999-12-31T23:59:59.999999Z")}) {
+            connected.set(false);
+            assertThrows(UploadJobPersistenceException.class, () -> repository.findPreparedBefore(cutoff, 1,
+                    new UploadJobCursor(valid, UUID.randomUUID())));
+            assertTrue(connected.get(), "valid cursor reaches the connection");
+        }
+    }
+
     @Test void connectionFailureDoesNotReportSuccess() {
         DataSource ds = proxy(DataSource.class, (name) -> { if (name.equals("getConnection")) throw new SQLException("connection failed"); return null; });
         assertThrows(UploadJobPersistenceException.class, () -> new JdbcUploadJobRepository(ds).create(job()));

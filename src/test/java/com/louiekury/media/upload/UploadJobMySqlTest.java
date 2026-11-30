@@ -135,14 +135,20 @@ class UploadJobMySqlTest {
         UUID uploader = UUID.randomUUID();
         var first = new UploadJob(UUID.fromString("00000000-0000-0000-0000-000000000001"), "page-one", uploader, MediaUsage.PET_PROFILE, cutoff, cutoff);
         var second = new UploadJob(UUID.fromString("80000000-0000-0000-0000-000000000000"), "page-two", uploader, MediaUsage.PET_PROFILE, cutoff, cutoff);
+        Instant nextTime = cutoff.plusNanos(1000);
+        var next = new UploadJob(UUID.fromString("00000000-0000-0000-0000-000000000000"), "page-next", uploader, MediaUsage.PET_PROFILE, nextTime, nextTime);
         var later = new UploadJob(UUID.randomUUID(), "page-later", uploader, MediaUsage.PET_PROFILE, cutoff.plusSeconds(1), cutoff.plusSeconds(1));
         repository.create(second);
         repository.create(first);
+        repository.create(next);
         repository.create(later);
         assertEquals(List.of(first), repository.findPreparedBefore(cutoff, 1, null));
         assertEquals(List.of(second), repository.findPreparedBefore(cutoff, 1, new UploadJobCursor(cutoff, first.jobId())));
         assertEquals(List.of(), repository.findPreparedBefore(cutoff, 100, new UploadJobCursor(cutoff, second.jobId())));
         assertEquals(List.of(first, second), repository.findPreparedBefore(cutoff, 100, null));
+        assertEquals(List.of(next), repository.findPreparedBefore(nextTime.plusNanos(999), 1,
+                new UploadJobCursor(cutoff, second.jobId())));
+        assertEquals(List.of(first, second), repository.findPreparedBefore(nextTime.minusNanos(1), 100, null));
         assertEquals(List.of(), repository.findPreparedBefore(cutoff.minusNanos(1000), 100, null));
         assertNull(repository.findPreparedBefore(cutoff, 100, null).get(0).fileName());
         assertThrows(RuntimeException.class, () -> repository.findPreparedBefore(null, 1, null));

@@ -81,6 +81,8 @@ public class JdbcUploadJobRepository implements UploadJobRepository {
     public List<UploadJob> findPreparedBefore(Instant cutoff, int limit, UploadJobCursor cursor) {
         Objects.requireNonNull(cutoff, "cutoff");
         if (limit < 1 || limit > 100) throw new IllegalArgumentException("limit must be between 1 and 100");
+        Instant truncatedCutoff = cutoff.truncatedTo(ChronoUnit.MICROS);
+        UploadJob.validateTime(truncatedCutoff);
         String cursorCondition = cursor == null ? "" : " AND (updated_at > ? OR (updated_at = ? AND job_uuid > ?))";
         String sql = """
                 SELECT job_uuid, object_key, uploader_uuid, media_usage, status, created_at, updated_at,
@@ -89,7 +91,7 @@ public class JdbcUploadJobRepository implements UploadJobRepository {
                 """ + cursorCondition + " ORDER BY updated_at, job_uuid LIMIT ?";
         try (Connection connection = dataSource.getConnection();
              var statement = connection.prepareStatement(sql)) {
-            statement.setObject(1, LocalDateTime.ofInstant(cutoff.truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC));
+            statement.setObject(1, LocalDateTime.ofInstant(truncatedCutoff, ZoneOffset.UTC));
             int position = 2;
             if (cursor != null) {
                 LocalDateTime cursorTime = LocalDateTime.ofInstant(cursor.updatedAt(), ZoneOffset.UTC);

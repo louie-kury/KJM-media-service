@@ -42,7 +42,7 @@ public record UploadJob(UUID jobId, String objectKey, UUID uploaderId, MediaUsag
         }
     }
 
-    private static void validateTime(Instant time) {
+    public static void validateTime(Instant time) {
         Objects.requireNonNull(time, "time");
         if (time.getNano() % 1000 != 0) throw new IllegalArgumentException("time must use microsecond precision");
         try {
