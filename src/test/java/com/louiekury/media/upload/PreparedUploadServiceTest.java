@@ -213,5 +213,9 @@ class PreparedUploadServiceTest {
         public Optional<UploadJob> findById(UUID id) {
             return created.stream().filter(job -> job.jobId().equals(id)).findFirst();
         }
+        public List<UploadJob> findPreparedBefore(java.time.Instant cutoff, int limit,
+                com.louiekury.media.upload.application.port.out.UploadJobCursor cursor) {
+            throw new UnsupportedOperationException("Candidate lookup is not used by this test");
+        }
     }
 }
