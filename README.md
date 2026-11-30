@@ -57,11 +57,14 @@ S3Mock과 로컬 통신 검사는 실제 AWS의 동작을 보증하지 않습니
 
 내부 읽기 포트는 객체 키로 S3 파일을 스트림으로 반환합니다. 호출자는 읽기 완료·중단·실패 시 스트림을 닫아야 하며, 완료 전 닫으면 남은 다운로드를 중단합니다. 요청 중 객체 부재와 저장소 장애는 구분하고, 스트림을 받은 뒤 읽기 오류는 IOException으로 전달합니다. 조회 결과만으로 저장 완료나 삭제의 안전성을 판단하지 않습니다. 파일 제공에 필요한 권한 검사와 HTTP API는 아직 없습니다.
 
-업로드 준비 기록은 JDBC `DataSource`를 통해 생성하고 작업 UUID로 조회합니다. MySQL JDBC 드라이버와 연결 설정은 호출자가 제공합니다. 마이그레이션은 수동입니다. 빈 DB에서는 V1 → V2 순서로 각각 한 번 적용하고 V1이 적용된 DB에서는 V2만 적용합니다. 저장소 루트에서 MySQL 클라이언트를 실행하고 대상 DB를 선택한 뒤 필요한 줄을 입력합니다.
+업로드 준비 기록은 JDBC `DataSource`를 통해 생성하고 작업 UUID로 조회합니다. MySQL JDBC 드라이버와 연결 설정은 호출자가 제공합니다. 마이그레이션은 수동입니다. 빈 DB에서는 V1 → V2 → V3 순서로 각각 한 번 적용하고 기존 DB에서는 아직 적용하지 않은 마이그레이션을 순서대로 적용합니다. 저장소 루트에서 MySQL 클라이언트를 실행하고 대상 DB를 선택한 뒤 필요한 줄을 입력합니다.
 
 ```sql
 source src/main/resources/db/migration/V1__create_upload_job.sql;
 source src/main/resources/db/migration/V2__add_upload_job_metadata.sql;
+source src/main/resources/db/migration/V3__index_upload_job_candidates.sql;
 ```
 
 V1에서 생성한 행도 조회할 수 있으며 파일명·MIME·크기는 모두 NULL입니다. 시간은 UTC 기준이며 마이크로초 정밀도를 사용합니다. `PREPARED` 또는 조회 부재만으로 객체의 존재나 삭제 가능 여부를 판단하지 않습니다.
+
+복구 후보 조회는 기준 시각 이하의 `PREPARED` 기록을 수정 시각과 작업 UUID의 DB 바이트 순서로 읽습니다. 페이지 크기는 1~100이며 마지막 항목의 수정 시각과 UUID를 커서로 전달합니다. 조회 도중 새로 기록되거나 변경된 작업은 다음 순회에서 다시 확인해야 합니다. 조회 결과는 해당 시점의 후보이며 복구 또는 삭제가 안전하다는 뜻은 아닙니다.
