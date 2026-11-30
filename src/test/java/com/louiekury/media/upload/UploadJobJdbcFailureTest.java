@@ -18,6 +18,8 @@ class UploadJobJdbcFailureTest {
         DataSource ds = proxy(DataSource.class, (name) -> { if (name.equals("getConnection")) throw new SQLException("connection failed"); return null; });
         assertThrows(UploadJobPersistenceException.class, () -> new JdbcUploadJobRepository(ds).create(job()));
         assertThrows(UploadJobPersistenceException.class, () -> new JdbcUploadJobRepository(ds).findById(UUID.randomUUID()));
+        assertThrows(UploadJobPersistenceException.class, () -> new JdbcUploadJobRepository(ds)
+                .findPreparedBefore(Instant.parse("2026-11-29T12:00:00Z"), 1, null));
     }
 
     @Test void insertAndCommitFailuresAreReportedAndRollbackAttempted() {

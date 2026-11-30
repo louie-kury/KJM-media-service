@@ -10,6 +10,7 @@ import com.louiekury.media.validation.application.service.MediaValidationService
 import com.louiekury.media.upload.adapter.out.JdbcUploadJobRepository;
 import com.louiekury.media.upload.adapter.out.UploadJobPersistenceException;
 import com.louiekury.media.upload.domain.UploadJob;
+import com.louiekury.media.upload.application.port.out.UploadJobCursor;
 import com.louiekury.media.validation.domain.MediaUsage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -24,6 +25,7 @@ import java.net.URI;
 import java.sql.*;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.List;
 import java.util.concurrent.*;
 import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.*;
@@ -70,6 +72,12 @@ class UploadJobMySqlTest {
                 assertEquals(3819, error.getErrorCode(), "partial metadata must violate the CHECK constraint");
             }
             var repository = new JdbcUploadJobRepository(isolated);
+            try (var migration = getClass().getResourceAsStream("/db/migration/V3__index_upload_job_candidates.sql");
+                 Connection connection = isolated.getConnection(); Statement statement = connection.createStatement()) {
+                assertNotNull(migration);
+                statement.execute(new String(migration.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            }
+            verifyCandidatePagination(repository);
             UploadJob legacy = repository.findById(legacyId).orElseThrow();
             assertEquals("legacy-key", legacy.objectKey());
             assertNull(legacy.fileName());
@@ -120,6 +128,28 @@ class UploadJobMySqlTest {
         } finally {
             try (Connection c = ds.getConnection(); Statement s = c.createStatement()) { s.execute("DROP DATABASE `" + schema + "`"); }
         }
+    }
+
+    private static void verifyCandidatePagination(JdbcUploadJobRepository repository) {
+        Instant cutoff = Instant.parse("2020-01-01T00:00:00.123456Z");
+        UUID uploader = UUID.randomUUID();
+        var first = new UploadJob(UUID.fromString("00000000-0000-0000-0000-000000000001"), "page-one", uploader, MediaUsage.PET_PROFILE, cutoff, cutoff);
+        var second = new UploadJob(UUID.fromString("80000000-0000-0000-0000-000000000000"), "page-two", uploader, MediaUsage.PET_PROFILE, cutoff, cutoff);
+        var later = new UploadJob(UUID.randomUUID(), "page-later", uploader, MediaUsage.PET_PROFILE, cutoff.plusSeconds(1), cutoff.plusSeconds(1));
+        repository.create(second);
+        repository.create(first);
+        repository.create(later);
+        assertEquals(List.of(first), repository.findPreparedBefore(cutoff, 1, null));
+        assertEquals(List.of(second), repository.findPreparedBefore(cutoff, 1, new UploadJobCursor(cutoff, first.jobId())));
+        assertEquals(List.of(), repository.findPreparedBefore(cutoff, 100, new UploadJobCursor(cutoff, second.jobId())));
+        assertEquals(List.of(first, second), repository.findPreparedBefore(cutoff, 100, null));
+        assertEquals(List.of(), repository.findPreparedBefore(cutoff.minusNanos(1000), 100, null));
+        assertNull(repository.findPreparedBefore(cutoff, 100, null).get(0).fileName());
+        assertThrows(RuntimeException.class, () -> repository.findPreparedBefore(null, 1, null));
+        assertThrows(RuntimeException.class, () -> repository.findPreparedBefore(cutoff, 0, null));
+        assertThrows(RuntimeException.class, () -> repository.findPreparedBefore(cutoff, 101, null));
+        assertThrows(RuntimeException.class, () -> repository.findPreparedBefore(cutoff, 1, new UploadJobCursor(null, first.jobId())));
+        assertThrows(RuntimeException.class, () -> repository.findPreparedBefore(cutoff, 1, new UploadJobCursor(cutoff, null)));
     }
 
     private static void verifyPreparedUpload(DataSource database) {
