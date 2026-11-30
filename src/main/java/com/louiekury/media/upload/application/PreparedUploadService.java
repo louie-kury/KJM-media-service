@@ -14,10 +14,21 @@ import java.util.UUID;
 public class PreparedUploadService {
     private final MediaStorageService storage;
     private final UploadJobRepository jobs;
+    private final String keyPrefix;
 
     public PreparedUploadService(MediaStorageService storage, UploadJobRepository jobs) {
+        this(storage, jobs, "");
+    }
+
+    public PreparedUploadService(MediaStorageService storage, UploadJobRepository jobs, String keyPrefix) {
         this.storage = Objects.requireNonNull(storage);
         this.jobs = Objects.requireNonNull(jobs);
+        this.keyPrefix = keyPrefix.isEmpty() ? "" : keyPrefix.replaceFirst("/+\\z", "") + "/";
+        try {
+            UploadJob.validateObjectKey(this.keyPrefix + "00000000-0000-0000-0000-000000000000");
+        } catch (IllegalArgumentException error) {
+            throw new IllegalArgumentException("invalid S3 key prefix", error);
+        }
     }
 
     /** uploaderId는 신뢰된 호출자가 전달하고 입력 스트림도 호출자가 닫습니다. */
@@ -26,7 +37,7 @@ public class PreparedUploadService {
         if (filename != null && !filename.isBlank()) {
             UploadJob.validateFileName(filename);
         }
-        String key = UUID.randomUUID().toString();
+        String key = keyPrefix + UUID.randomUUID();
         var attempt = new PreparationAttempt();
         try {
             StoredObject stored = storage.store(usage, filename, contentType, input, key, validated -> {

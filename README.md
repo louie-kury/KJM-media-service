@@ -4,11 +4,13 @@
 
 Java 17, Spring Boot 4.1.2와 Gradle wrapper 9.9.2를 사용합니다. 최초 실행 시 Gradle 배포본과 의존성을 다운로드해야 할 수 있습니다.
 
-실행 환경에는 다음 값을 전달합니다.
+로컬에서는 `.env.example`을 참고해 `.env`를 작성하고 IDE 실행 설정 등으로 환경 변수를 주입합니다.
 
 - `MYSQL_URL`, `MYSQL_USERNAME`, `MYSQL_PASSWORD`는 미디어 MySQL 연결 정보입니다.
-- `MEDIA_S3_BUCKET`은 미디어 버킷 이름이고 `AWS_REGION`은 버킷 리전입니다.
+- `AWS_S3_BUCKET`은 미디어 버킷 이름이고 `AWS_REGION`은 버킷 리전입니다. 지정된 객체 경로가 있으면 `AWS_S3_PREFIX`에 입력합니다.
+- 기존 실행 설정의 `MEDIA_S3_BUCKET`은 Spring에서 버킷 설정을 직접 덮어쓰므로 `AWS_S3_BUCKET`으로 이름을 바꾸고 이전 변수를 제거합니다.
 - AWS 자격 증명은 AWS SDK의 기본 자격 증명 공급 체인을 통해 제공합니다.
+- 로컬 SSO를 사용하면 `AWS_PROFILE`에 설정한 프로필 이름으로 `aws sso login --profile <프로필명>`을 실행합니다.
 
 DB에 아래 마이그레이션을 적용한 후 `.\gradlew.bat bootRun`으로 실행합니다. 현재 HTTP 진입점이 없어 컨텍스트 시작 후 프로세스가 종료됩니다.
 

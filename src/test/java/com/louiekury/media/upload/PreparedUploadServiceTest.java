@@ -19,10 +19,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -47,6 +49,7 @@ class PreparedUploadServiceTest {
         var service = service((key, path, type, size) -> {
             var job = jobs.created.get(puts - 1);
             assertEquals(job.objectKey(), key);
+            assertEquals(UUID.fromString(key).toString(), key);
             assertFalse(key.contains(filename));
             assertEquals(filename, job.fileName());
             assertEquals(owner, job.uploaderId());
@@ -72,6 +75,38 @@ class PreparedUploadServiceTest {
         }
         assertNotEquals(jobs.created.get(0).jobId(), jobs.created.get(1).jobId());
         assertNotEquals(jobs.created.get(0).objectKey(), jobs.created.get(1).objectKey());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"dev/media", "dev/media/", "dev/media//"})
+    void recordsAndPutsTheSamePrefixedKey(String prefix) {
+        var media = storage((key, path, type, size) -> assertEquals(jobs.created.get(0).objectKey(), key));
+        var service = new PreparedUploadService(media, jobs, prefix);
+        var result = service.upload(owner, MediaUsage.PET_PROFILE, "a.png", "image/png", new ByteArrayInputStream(PNG));
+
+        assertEquals(1, puts);
+        String key = result.storedObject().key();
+        assertEquals(key, jobs.findById(result.jobId()).orElseThrow().objectKey());
+        assertTrue(key.startsWith("dev/media/"));
+        String suffix = key.substring("dev/media/".length());
+        assertEquals(UUID.fromString(suffix).toString(), suffix);
+    }
+
+    @Test void acceptsPrefixAtTheUtf8ObjectKeyLimit() {
+        String prefix = "가".repeat(329);
+        var service = new PreparedUploadService(storage((key, path, type, size) -> {}), jobs, prefix);
+        var result = service.upload(owner, MediaUsage.PET_PROFILE, "a.png", "image/png", new ByteArrayInputStream(PNG));
+        assertEquals(1024, result.storedObject().key().getBytes(StandardCharsets.UTF_8).length);
+        assertEquals(result.storedObject().key(), jobs.created.get(0).objectKey());
+    }
+
+    @Test void rejectsInvalidPrefixesWhenServiceIsCreated() {
+        var media = storage((key, path, type, size) -> fail("unexpected PUT"));
+        for (String prefix : List.of("가".repeat(329) + "a", "dev/\nmedia", "dev/\uD800")) {
+            assertThrows(IllegalArgumentException.class, () -> new PreparedUploadService(media, jobs, prefix));
+        }
+        assertTrue(jobs.created.isEmpty());
+        assertEquals(0, puts);
     }
 
     @Test void rejectsInvalidInputsBeforeCreatingAJobOrPuttingAnObject() {
@@ -188,6 +223,10 @@ class PreparedUploadServiceTest {
     }
 
     private PreparedUploadService service(MediaObjectStorage storage) {
+        return new PreparedUploadService(storage(storage), jobs);
+    }
+
+    private MediaStorageService storage(MediaObjectStorage storage) {
         var temp = new LocalTemporaryMediaFiles() {
             @Override public Path create() throws IOException {
                 return temporary = Files.createTempFile(directory, "upload-", ".tmp");
@@ -197,9 +236,8 @@ class PreparedUploadServiceTest {
                 super.delete(file);
             }
         };
-        var media = new MediaStorageService(new MediaValidationService(new FileSignatureDetector()),
+        return new MediaStorageService(new MediaValidationService(new FileSignatureDetector()),
                 (key, path, type, size) -> { puts++; storage.put(key, path, type, size); }, temp);
-        return new PreparedUploadService(media, jobs);
     }
 
     static class Jobs implements UploadJobRepository {
