@@ -1,1 +1,2 @@
 rootProject.name = 'KJM-media-service'
+include 's3mock-test-runtime'

@@ -1,0 +1,12 @@
+spring:
+  application:
+    name: media-service
+  datasource:
+    url: ${MYSQL_URL}
+    username: ${MYSQL_USERNAME}
+    password: ${MYSQL_PASSWORD}
+
+media:
+  s3:
+    bucket: ${MEDIA_S3_BUCKET}
+    region: ${AWS_REGION}

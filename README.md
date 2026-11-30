@@ -2,7 +2,15 @@
 
 미디어 파일을 검사하고 업로드 준비 기록을 MySQL에 남긴 뒤 S3에 저장하는 내부 서비스입니다. 저장된 객체는 키로 읽을 수 있습니다. HTTP API는 아직 제공하지 않습니다.
 
-Java 17과 Gradle wrapper 9.9.2를 사용합니다. 최초 실행 시 Gradle 배포본과 테스트 의존성을 다운로드해야 할 수 있습니다.
+Java 17, Spring Boot 4.1.2와 Gradle wrapper 9.9.2를 사용합니다. 최초 실행 시 Gradle 배포본과 의존성을 다운로드해야 할 수 있습니다.
+
+실행 환경에는 다음 값을 전달합니다.
+
+- `MYSQL_URL`, `MYSQL_USERNAME`, `MYSQL_PASSWORD`는 미디어 MySQL 연결 정보입니다.
+- `MEDIA_S3_BUCKET`은 미디어 버킷 이름이고 `AWS_REGION`은 버킷 리전입니다.
+- AWS 자격 증명은 AWS SDK의 기본 자격 증명 공급 체인을 통해 제공합니다.
+
+DB에 아래 마이그레이션을 적용한 후 `.\gradlew.bat bootRun`으로 실행합니다. 현재 HTTP 진입점이 없어 컨텍스트 시작 후 프로세스가 종료됩니다.
 
 Windows에서 테스트:
 
@@ -10,7 +18,7 @@ Windows에서 테스트:
 .\gradlew.bat test
 ```
 
-이 명령으로 파일 검사·저장·읽기, 준비 기록과 PUT의 호출 순서 및 실패 처리, 로컬 통신 장애를 검사합니다. AWS SDK 저장·조회·키 충돌 검사에는 테스트 전용 S3Mock을 사용합니다. 별도 S3 서버나 실제 AWS 자격 증명은 필요하지 않습니다. 결과는 `build/reports/tests/test/index.html`에서 확인합니다.
+이 명령으로 파일 검사·저장·읽기, 준비 기록과 PUT의 호출 순서 및 실패 처리, 로컬 통신 장애를 검사합니다. AWS SDK 저장·조회·키 충돌 검사에는 테스트 전용 S3Mock을 사용합니다. 별도 S3 서버나 실제 AWS 자격 증명은 필요하지 않습니다. 일반 테스트 결과는 `build/reports/tests/test/index.html`에서, S3Mock 테스트 결과는 `build/reports/tests/s3MockTest/index.html`에서 확인합니다.
 
 실제 MySQL 통합 테스트는 위 명령에서 제외되며 별도로 실행합니다. 테스트는 접속한 서버에 임의 이름의 `media_test_...` 데이터베이스를 생성하고 그 안에서 마이그레이션과 테이블 읽기·쓰기 등을 실행한 뒤 데이터베이스를 삭제합니다. **애플리케이션 데이터가 없는 격리된 테스트 전용 MySQL 서버**를 사용하세요. 테스트 계정에는 해당 임시 데이터베이스의 `CREATE`·`DROP`과 내부 테이블 생성·조회·삽입 등 테스트에 필요한 권한이 필요합니다. 강제 종료 등으로 정리가 중단되면 임시 데이터베이스가 남을 수 있습니다.
 
