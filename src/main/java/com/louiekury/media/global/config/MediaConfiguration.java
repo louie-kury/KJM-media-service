@@ -1,13 +1,18 @@
 package com.louiekury.media.global.config;
 
-import com.louiekury.media.storage.adapter.out.LocalTemporaryMediaFiles;
-import com.louiekury.media.storage.adapter.out.S3MediaObjectStorage;
-import com.louiekury.media.storage.application.MediaStorageService;
-import com.louiekury.media.upload.adapter.out.JdbcUploadJobRepository;
-import com.louiekury.media.upload.application.PreparedUploadService;
-import com.louiekury.media.validation.adapter.out.FileSignatureDetector;
-import com.louiekury.media.validation.application.service.MediaValidationService;
-import javax.sql.DataSource;
+import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
+import com.louiekury.media.storage.adapter.out.file.LocalTemporaryMediaFileAdapter;
+import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
+import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
+import com.louiekury.media.upload.adapter.out.persistence.UploadJobJpaRepository;
+import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceAdapter;
+import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceMapper;
+import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
+import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobService;
+import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
+import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
+import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
+import java.time.Clock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -17,41 +22,46 @@ import software.amazon.awssdk.services.s3.S3Client;
 @Configuration(proxyBeanMethods = false)
 public class MediaConfiguration {
     @Bean
-    FileSignatureDetector mediaContentDetector() {
-        return new FileSignatureDetector();
+    MediaContentSignatureAdapter mediaContentDetector() {
+        return new MediaContentSignatureAdapter();
     }
 
     @Bean
-    MediaValidationService mediaValidationService(FileSignatureDetector detector) {
-        return new MediaValidationService(detector);
+    CreateMediaValidationService mediaValidationService(MediaContentSignatureAdapter detector) {
+        return new CreateMediaValidationService(detector);
     }
 
     @Bean
-    LocalTemporaryMediaFiles temporaryMediaFiles() {
-        return new LocalTemporaryMediaFiles();
+    LocalTemporaryMediaFileAdapter temporaryMediaFiles() {
+        return new LocalTemporaryMediaFileAdapter();
     }
 
     @Bean(destroyMethod = "close")
-    S3MediaObjectStorage s3MediaObjectStorage(
+    S3MediaObjectStorageAdapter s3MediaObjectStorage(
             @Value("${media.s3.bucket}") String bucket,
             @Value("${media.s3.region}") String region) {
-        return new S3MediaObjectStorage(S3Client.builder().region(Region.of(region)), bucket);
+        return new S3MediaObjectStorageAdapter(S3Client.builder().region(Region.of(region)), bucket);
     }
 
     @Bean
-    MediaStorageService mediaStorageService(MediaValidationService validator,
-            S3MediaObjectStorage storage, LocalTemporaryMediaFiles temporaryFiles) {
-        return new MediaStorageService(validator, storage, temporaryFiles);
+    CreateMediaStorageService mediaStorageService(CreateMediaValidationService validator,
+            S3MediaObjectStorageAdapter storage, LocalTemporaryMediaFileAdapter temporaryFiles) {
+        return new CreateMediaStorageService(validator, storage, temporaryFiles, temporaryFiles, temporaryFiles);
     }
 
     @Bean
-    JdbcUploadJobRepository uploadJobRepository(DataSource dataSource) {
-        return new JdbcUploadJobRepository(dataSource);
+    UploadJobPersistenceAdapter uploadJobPersistenceAdapter(UploadJobJpaRepository repository) {
+        return new UploadJobPersistenceAdapter(repository, new UploadJobPersistenceMapper());
     }
 
     @Bean
-    PreparedUploadService preparedUploadService(MediaStorageService storage, JdbcUploadJobRepository jobs,
+    CreateUploadJobService createUploadJobService(UploadJobPersistenceAdapter jobs) {
+        return new CreateUploadJobService(jobs);
+    }
+
+    @Bean
+    CreatePreparedUploadService preparedUploadService(CreateMediaStorageUseCase storage, CreateUploadJobUseCase jobs,
             @Value("${media.s3.prefix:}") String keyPrefix) {
-        return new PreparedUploadService(storage, jobs, keyPrefix);
+        return new CreatePreparedUploadService(storage, jobs, keyPrefix, Clock.systemUTC());
     }
 }

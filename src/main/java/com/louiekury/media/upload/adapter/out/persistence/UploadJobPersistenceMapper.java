@@ -1,0 +1,44 @@
+package com.louiekury.media.upload.adapter.out.persistence;
+
+import com.louiekury.media.shared.MediaUsage;
+import com.louiekury.media.upload.application.UploadJobValidator;
+import com.louiekury.media.upload.domain.UploadJob;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.UUID;
+
+public class UploadJobPersistenceMapper {
+    public UploadJobJpaEntity toEntity(UploadJob job) {
+        return new UploadJobJpaEntity(toBytes(job.getJobId()), job.getObjectKey().getBytes(StandardCharsets.UTF_8),
+                toBytes(job.getUploaderId()), job.getUsage().name(), job.getStatus(),
+                LocalDateTime.ofInstant(job.getCreatedAt(), ZoneOffset.UTC),
+                LocalDateTime.ofInstant(job.getUpdatedAt(), ZoneOffset.UTC), job.getFileName(),
+                job.getContentType(), job.getFileSize());
+    }
+
+    public UploadJob toDomain(UploadJobJpaEntity entity) {
+        if (!"PREPARED".equals(entity.getStatus())) {
+            throw new IllegalStateException("Unexpected upload job status");
+        }
+        UploadJob job = new UploadJob(toUuid(entity.getId()), new String(entity.getObjectKey(), StandardCharsets.UTF_8),
+                toUuid(entity.getUploaderId()), MediaUsage.valueOf(entity.getUsage()),
+                entity.getCreatedAt().toInstant(ZoneOffset.UTC), entity.getUpdatedAt().toInstant(ZoneOffset.UTC),
+                entity.getFileName(), entity.getContentType(), entity.getFileSize());
+        UploadJobValidator.validate(job);
+        return job;
+    }
+
+    public byte[] toBytes(UUID id) {
+        return ByteBuffer.allocate(16)
+                .putLong(id.getMostSignificantBits())
+                .putLong(id.getLeastSignificantBits())
+                .array();
+    }
+
+    private UUID toUuid(byte[] bytes) {
+        var buffer = ByteBuffer.wrap(bytes);
+        return new UUID(buffer.getLong(), buffer.getLong());
+    }
+}

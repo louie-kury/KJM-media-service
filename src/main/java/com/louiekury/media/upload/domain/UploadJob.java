@@ -1,61 +1,95 @@
 package com.louiekury.media.upload.domain;
 
-import com.louiekury.media.validation.domain.MediaUsage;
-import java.nio.charset.StandardCharsets;
+import com.louiekury.media.shared.MediaUsage;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.Objects;
 import java.util.UUID;
 
-public record UploadJob(UUID jobId, String objectKey, UUID uploaderId, MediaUsage usage,
-                        Instant createdAt, Instant updatedAt, String fileName, String contentType, Long fileSize) {
-    public UploadJob(UUID jobId, String objectKey, UUID uploaderId, MediaUsage usage, Instant createdAt, Instant updatedAt) {
+public class UploadJob {
+    private final UUID jobId;
+    private final String objectKey;
+    private final UUID uploaderId;
+    private final MediaUsage usage;
+    private final Instant createdAt;
+    private final Instant updatedAt;
+    private final String fileName;
+    private final String contentType;
+    private final Long fileSize;
+
+    public UploadJob(UUID jobId, String objectKey, UUID uploaderId, MediaUsage usage,
+            Instant createdAt, Instant updatedAt) {
         this(jobId, objectKey, uploaderId, usage, createdAt, updatedAt, null, null, null);
     }
 
-    public UploadJob {
-        Objects.requireNonNull(jobId, "jobId");
-        Objects.requireNonNull(uploaderId, "uploaderId");
-        Objects.requireNonNull(usage, "usage");
-        validateObjectKey(objectKey);
-        validateTime(createdAt);
-        validateTime(updatedAt);
-        if (fileName != null || contentType != null || fileSize != null) {
-            validateFileName(fileName);
-            if (contentType == null || contentType.isBlank() || contentType.length() > 100
-                    || fileSize == null || fileSize <= 0) {
-                throw new IllegalArgumentException("invalid upload file metadata");
-            }
-        }
+    public UploadJob(UUID jobId, String objectKey, UUID uploaderId, MediaUsage usage,
+            Instant createdAt, Instant updatedAt, String fileName, String contentType, Long fileSize) {
+        this.jobId = jobId;
+        this.uploaderId = uploaderId;
+        this.usage = usage;
+        this.objectKey = objectKey;
+        this.createdAt = createdAt;
+        this.updatedAt = updatedAt;
+        this.fileName = fileName;
+        this.contentType = contentType;
+        this.fileSize = fileSize;
     }
 
-    public static void validateObjectKey(String objectKey) {
-        Objects.requireNonNull(objectKey, "objectKey");
-        if (objectKey.isBlank() || objectKey.getBytes(StandardCharsets.UTF_8).length > 1024
-                || objectKey.codePoints().anyMatch(Character::isISOControl)
-                || !StandardCharsets.UTF_8.newEncoder().canEncode(objectKey)) {
-            throw new IllegalArgumentException("invalid object key");
-        }
+    public UUID getJobId() {
+        return jobId;
     }
 
-    public static void validateFileName(String fileName) {
-        if (fileName == null || fileName.isBlank() || fileName.codePointCount(0, fileName.length()) > 255
-                || !StandardCharsets.UTF_8.newEncoder().canEncode(fileName)) {
-            throw new IllegalArgumentException("invalid file name");
-        }
+    public String getObjectKey() {
+        return objectKey;
     }
 
-    public static void validateTime(Instant time) {
-        Objects.requireNonNull(time, "time");
-        if (time.getNano() % 1000 != 0) throw new IllegalArgumentException("time must use microsecond precision");
-        try {
-            int year = LocalDateTime.ofInstant(time, ZoneOffset.UTC).getYear();
-            if (year < 1000 || year > 9999) throw new IllegalArgumentException("time outside MySQL DATETIME range");
-        } catch (java.time.DateTimeException e) {
-            throw new IllegalArgumentException("time outside MySQL DATETIME range", e);
-        }
+    public UUID getUploaderId() {
+        return uploaderId;
     }
 
-    public String status() { return "PREPARED"; }
+    public MediaUsage getUsage() {
+        return usage;
+    }
+
+    public Instant getCreatedAt() {
+        return createdAt;
+    }
+
+    public Instant getUpdatedAt() {
+        return updatedAt;
+    }
+
+    public String getFileName() {
+        return fileName;
+    }
+
+    public String getContentType() {
+        return contentType;
+    }
+
+    public Long getFileSize() {
+        return fileSize;
+    }
+
+    public String getStatus() {
+        return "PREPARED";
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof UploadJob job)) {
+            return false;
+        }
+        return jobId.equals(job.jobId) && objectKey.equals(job.objectKey) && uploaderId.equals(job.uploaderId)
+                && usage == job.usage && createdAt.equals(job.createdAt) && updatedAt.equals(job.updatedAt)
+                && Objects.equals(fileName, job.fileName) && Objects.equals(contentType, job.contentType)
+                && Objects.equals(fileSize, job.fileSize);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(jobId, objectKey, uploaderId, usage, createdAt, updatedAt, fileName, contentType, fileSize);
+    }
 }

@@ -1,7 +1,8 @@
 package com.louiekury.media.upload;
 
 import com.louiekury.media.upload.domain.UploadJob;
-import com.louiekury.media.validation.domain.MediaUsage;
+import com.louiekury.media.upload.application.UploadJobValidator;
+import com.louiekury.media.shared.MediaUsage;
 import org.junit.jupiter.api.Test;
 import java.time.Instant;
 import java.util.UUID;
@@ -14,13 +15,13 @@ class UploadJobTest {
 
     @Test void retainsAllPreparedFields() {
         var job = new UploadJob(jobId, "images/photo.jpg", uploader, MediaUsage.PET_PROFILE, time, time);
-        assertEquals(jobId, job.jobId());
-        assertEquals("images/photo.jpg", job.objectKey());
-        assertEquals(uploader, job.uploaderId());
-        assertEquals(MediaUsage.PET_PROFILE, job.usage());
-        assertEquals(time, job.createdAt());
-        assertEquals(time, job.updatedAt());
-        assertEquals("PREPARED", job.status());
+        assertEquals(jobId, job.getJobId());
+        assertEquals("images/photo.jpg", job.getObjectKey());
+        assertEquals(uploader, job.getUploaderId());
+        assertEquals(MediaUsage.PET_PROFILE, job.getUsage());
+        assertEquals(time, job.getCreatedAt());
+        assertEquals(time, job.getUpdatedAt());
+        assertEquals("PREPARED", job.getStatus());
     }
 
     @Test void acceptsMaximumUtf8KeyAndRejectsOverflowOrInvalidKeys() {
@@ -32,15 +33,17 @@ class UploadJobTest {
     }
 
     @Test void rejectsMissingRequiredFieldsAndSubMicrosecondTime() {
-        assertThrows(RuntimeException.class, () -> new UploadJob(null, "key", uploader, MediaUsage.PET_PROFILE, time, time));
-        assertThrows(RuntimeException.class, () -> new UploadJob(jobId, "key", null, MediaUsage.PET_PROFILE, time, time));
-        assertThrows(RuntimeException.class, () -> new UploadJob(jobId, "key", uploader, null, time, time));
-        assertThrows(RuntimeException.class, () -> new UploadJob(jobId, "key", uploader, MediaUsage.PET_PROFILE, null, time));
-        assertThrows(RuntimeException.class, () -> new UploadJob(jobId, "key", uploader, MediaUsage.PET_PROFILE, time, null));
-        assertThrows(IllegalArgumentException.class, () -> new UploadJob(jobId, "key", uploader, MediaUsage.PET_PROFILE, time.plusNanos(1), time));
+        assertThrows(RuntimeException.class, () -> validated(new UploadJob(null, "key", uploader, MediaUsage.PET_PROFILE, time, time)));
+        assertThrows(RuntimeException.class, () -> validated(new UploadJob(jobId, "key", null, MediaUsage.PET_PROFILE, time, time)));
+        assertThrows(RuntimeException.class, () -> validated(new UploadJob(jobId, "key", uploader, null, time, time)));
+        assertThrows(RuntimeException.class, () -> validated(new UploadJob(jobId, "key", uploader, MediaUsage.PET_PROFILE, null, time)));
+        assertThrows(RuntimeException.class, () -> validated(new UploadJob(jobId, "key", uploader, MediaUsage.PET_PROFILE, time, null)));
+        assertThrows(IllegalArgumentException.class, () -> validated(new UploadJob(jobId, "key", uploader, MediaUsage.PET_PROFILE, time.plusNanos(1), time)));
     }
 
+    private UploadJob validated(UploadJob job) { UploadJobValidator.validate(job); return job; }
+
     private UploadJob job(String key) {
-        return new UploadJob(jobId, key, uploader, MediaUsage.PET_PROFILE, time, time);
+        return validated(new UploadJob(jobId, key, uploader, MediaUsage.PET_PROFILE, time, time));
     }
 }

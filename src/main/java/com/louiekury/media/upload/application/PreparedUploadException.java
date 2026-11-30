@@ -6,10 +6,12 @@ import java.util.UUID;
 public final class PreparedUploadException extends RuntimeException {
     private final UUID jobId;
 
-    PreparedUploadException(UUID jobId, RuntimeException cause) {
+    public PreparedUploadException(UUID jobId, RuntimeException cause) {
         super("Prepared upload failed", cause);
         this.jobId = jobId;
     }
 
-    public UUID jobId() { return jobId; }
+    public UUID getJobId() {
+        return jobId;
+    }
 }

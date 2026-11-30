@@ -14,10 +14,13 @@ java {
 repositories { mavenCentral() }
 
 dependencies {
-    implementation 'org.springframework.boot:spring-boot-starter-jdbc'
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    compileOnly 'org.projectlombok:lombok'
+    annotationProcessor 'org.projectlombok:lombok'
     runtimeOnly 'com.mysql:mysql-connector-j'
     implementation 'software.amazon.awssdk:s3:2.59.6'
     testImplementation 'org.junit.jupiter:junit-jupiter:6.0.3'
+    testImplementation 'com.tngtech.archunit:archunit-junit5:1.4.1'
     testImplementation 'com.adobe.testing:s3mock-junit5:4.9.1'
     testImplementation 'software.amazon.awssdk:apache-client:2.59.6'
     testRuntimeOnly 'com.mysql:mysql-connector-j:9.7.0'
@@ -51,7 +54,7 @@ tasks.register('mysqlTest', Test) {
     description = 'Runs the upload job integration tests against an explicitly configured MySQL database.'
     group = 'verification'
     testClassesDirs = sourceSets.test.output.classesDirs
-    classpath = sourceSets.test.output + sourceSets.main.output + s3MockRuntime
+    classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
     include '**/UploadJobMySqlTest.class'
 }

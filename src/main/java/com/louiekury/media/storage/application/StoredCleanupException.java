@@ -8,5 +8,7 @@ public class StoredCleanupException extends RuntimeException {
         super("Stored object, but temporary file cleanup failed", cause);
         this.storedObject = storedObject;
     }
-    public StoredObject getStoredObject() { return storedObject; }
+    public StoredObject getStoredObject() {
+        return storedObject;
+    }
 }

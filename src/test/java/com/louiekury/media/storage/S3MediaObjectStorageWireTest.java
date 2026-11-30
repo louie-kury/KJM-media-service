@@ -1,9 +1,9 @@
 package com.louiekury.media.storage;
 
-import com.louiekury.media.storage.adapter.out.S3MediaObjectStorage;
+import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
-import com.louiekury.media.validation.domain.MediaType;
+import com.louiekury.media.shared.MediaType;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -48,10 +48,10 @@ class S3MediaObjectStorageWireTest {
         try (var storage = storage(server)) {
             Path file = directory.resolve("upload");
             Files.write(file, original);
-            storage.put("new-key", file, MediaType.PNG, original.length);
+            storage.createMediaObject("new-key", file, MediaType.PNG, original.length);
             Files.write(file, replacement);
             var failure = assertThrows(StorageException.class,
-                    () -> storage.put("new-key", file, MediaType.PNG, replacement.length));
+                    () -> storage.createMediaObject("new-key", file, MediaType.PNG, replacement.length));
             assertEquals(StorageFailure.KEY_CONFLICT, failure.getFailure());
             assertEquals("*", condition.get());
             assertEquals(2, requests.get());
@@ -72,7 +72,7 @@ class S3MediaObjectStorageWireTest {
             Path file = directory.resolve("upload");
             Files.write(file, new byte[] {1, 2, 3});
             var failure = assertThrows(StorageException.class,
-                    () -> storage.put("unknown-key", file, MediaType.PNG, 3));
+                    () -> storage.createMediaObject("unknown-key", file, MediaType.PNG, 3));
             assertEquals(StorageFailure.STORAGE_OUTCOME_UNKNOWN, failure.getFailure());
             assertEquals("unknown-key", failure.getKey());
             assertEquals(1, requests.get());
@@ -100,7 +100,7 @@ class S3MediaObjectStorageWireTest {
                 Path file = directory.resolve("upload-" + status);
                 Files.write(file, new byte[] {1, 2, 3});
                 var failure = assertThrows(StorageException.class,
-                        () -> storage.put("original-key", file, MediaType.PNG, 3));
+                        () -> storage.createMediaObject("original-key", file, MediaType.PNG, 3));
                 assertEquals(sample[1], failure.getFailure().name(), "HTTP " + status);
                 assertEquals("original-key", failure.getKey());
                 assertEquals("/test-bucket/original-key", path.get());
@@ -109,8 +109,8 @@ class S3MediaObjectStorageWireTest {
         }
     }
 
-    private static S3MediaObjectStorage storage(HttpServer server) {
-        return new S3MediaObjectStorage(S3Client.builder()
+    private static S3MediaObjectStorageAdapter storage(HttpServer server) {
+        return new S3MediaObjectStorageAdapter(S3Client.builder()
                 .endpointOverride(URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
                 .region(Region.US_EAST_1)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
