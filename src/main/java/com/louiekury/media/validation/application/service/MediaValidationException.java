@@ -15,5 +15,7 @@ public class MediaValidationException extends RuntimeException {
         this.reason = reason;
     }
 
-    public ValidationFailure getReason() { return reason; }
+    public ValidationFailure getReason() {
+        return reason;
+    }
 }

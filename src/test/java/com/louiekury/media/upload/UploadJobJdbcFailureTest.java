@@ -1,119 +1,113 @@
 package com.louiekury.media.upload;
 
-import com.louiekury.media.upload.adapter.out.JdbcUploadJobRepository;
-import com.louiekury.media.upload.adapter.out.UploadJobPersistenceException;
-import com.louiekury.media.upload.application.port.out.UploadJobCursor;
-import com.louiekury.media.upload.domain.UploadJob;
-import com.louiekury.media.validation.domain.MediaUsage;
-import org.junit.jupiter.api.Test;
-import javax.sql.DataSource;
+import com.louiekury.media.shared.MediaUsage;
+import com.louiekury.media.upload.adapter.out.persistence.UploadJobJpaRepository;
+import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceAdapter;
+import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceMapper;
+import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobCommand;
+import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobService;
+import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
+import com.louiekury.media.upload.application.model.UploadJobCursor;
 import java.lang.reflect.Proxy;
-import java.sql.*;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.jupiter.api.Test;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.AbstractPlatformTransactionManager;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UploadJobJdbcFailureTest {
-    @Test void invalidCutoffIsRejectedBeforeConnecting() {
-        var connected = new AtomicBoolean();
-        DataSource ds = proxy(DataSource.class, name -> {
-            if (name.equals("getConnection")) {
-                connected.set(true);
-                throw new SQLException("connection failed");
-            }
-            return null;
-        });
-        var repository = new JdbcUploadJobRepository(ds);
+    private static final Instant CUTOFF = Instant.parse("2026-11-29T12:00:00Z");
+
+    @Test void invalidCutoffIsRejectedBeforeRepositoryAccess() {
+        var called = new AtomicBoolean();
+        var adapter = adapter(called);
         for (Instant invalid : new Instant[]{Instant.MIN, Instant.MAX,
                 Instant.parse("0999-12-31T23:59:59.999999Z"), Instant.parse("+10000-01-01T00:00:00Z")}) {
-            connected.set(false);
-            assertThrows(IllegalArgumentException.class, () -> repository.findPreparedBefore(invalid, 1, null));
-            assertFalse(connected.get(), "invalid cutoff must not connect");
+            called.set(false);
+            assertThrows(IllegalArgumentException.class, () -> adapter.getPreparedUploadJobs(invalid, 1, null));
+            assertFalse(called.get());
         }
         for (Instant valid : new Instant[]{Instant.parse("1000-01-01T00:00:00Z"),
                 Instant.parse("9999-12-31T23:59:59.999999999Z")}) {
-            connected.set(false);
-            assertThrows(UploadJobPersistenceException.class, () -> repository.findPreparedBefore(valid, 1, null));
-            assertTrue(connected.get(), "valid cutoff reaches the connection");
+            called.set(false);
+            assertThrows(IllegalStateException.class, () -> adapter.getPreparedUploadJobs(valid, 1, null));
+            assertTrue(called.get());
         }
     }
 
-    @Test void invalidCursorTimeIsRejectedBeforeConnecting() {
-        var connected = new AtomicBoolean();
-        DataSource ds = proxy(DataSource.class, name -> {
-            if (name.equals("getConnection")) {
-                connected.set(true);
-                throw new SQLException("connection failed");
-            }
-            return null;
-        });
-        var repository = new JdbcUploadJobRepository(ds);
-        Instant cutoff = Instant.parse("2026-11-29T12:00:00Z");
+    @Test void invalidCursorTimeIsRejectedBeforeRepositoryAccess() {
+        var called = new AtomicBoolean();
+        var adapter = adapter(called);
         for (Instant invalid : new Instant[]{Instant.MIN, Instant.MAX.truncatedTo(java.time.temporal.ChronoUnit.MICROS),
                 Instant.parse("0999-12-31T23:59:59.999999Z"), Instant.parse("+10000-01-01T00:00:00Z")}) {
-            connected.set(false);
-            assertThrows(IllegalArgumentException.class, () -> repository.findPreparedBefore(cutoff, 1,
-                    new UploadJobCursor(invalid, UUID.randomUUID())));
-            assertFalse(connected.get(), "invalid cursor must not connect");
+            called.set(false);
+            assertThrows(IllegalArgumentException.class, () -> adapter.getPreparedUploadJobs(CUTOFF, 1,
+                    UploadJobCursor.of(invalid, UUID.randomUUID())));
+            assertFalse(called.get());
         }
         for (Instant valid : new Instant[]{Instant.parse("1000-01-01T00:00:00Z"),
                 Instant.parse("9999-12-31T23:59:59.999999Z")}) {
-            connected.set(false);
-            assertThrows(UploadJobPersistenceException.class, () -> repository.findPreparedBefore(cutoff, 1,
-                    new UploadJobCursor(valid, UUID.randomUUID())));
-            assertTrue(connected.get(), "valid cursor reaches the connection");
+            called.set(false);
+            assertThrows(IllegalStateException.class, () -> adapter.getPreparedUploadJobs(CUTOFF, 1,
+                    UploadJobCursor.of(valid, UUID.randomUUID())));
+            assertTrue(called.get());
         }
     }
 
-    @Test void connectionFailureDoesNotReportSuccess() {
-        DataSource ds = proxy(DataSource.class, (name) -> { if (name.equals("getConnection")) throw new SQLException("connection failed"); return null; });
-        assertThrows(UploadJobPersistenceException.class, () -> new JdbcUploadJobRepository(ds).create(job()));
-        assertThrows(UploadJobPersistenceException.class, () -> new JdbcUploadJobRepository(ds).findById(UUID.randomUUID()));
-        assertThrows(UploadJobPersistenceException.class, () -> new JdbcUploadJobRepository(ds)
-                .findPreparedBefore(Instant.parse("2026-11-29T12:00:00Z"), 1, null));
+    @Test void repositoryFailureDoesNotReportSuccess() {
+        var called = new AtomicBoolean();
+        var adapter = adapter(called);
+        assertThrows(IllegalStateException.class, () -> adapter.getUploadJob(UUID.randomUUID()));
+        assertThrows(IllegalStateException.class, () -> adapter.getPreparedUploadJobs(CUTOFF, 1, null));
+        assertTrue(called.get());
     }
 
-    @Test void insertAndCommitFailuresAreReportedAndRollbackAttempted() {
-        for (String failingOperation : new String[]{"executeUpdate", "commit"}) {
-            var rolledBack = new AtomicBoolean();
-            PreparedStatement statement = proxy(PreparedStatement.class, name -> {
-                if (name.equals(failingOperation)) throw new SQLException(failingOperation);
-                return name.equals("executeUpdate") ? 1 : null;
-            });
-            Connection connection = proxy(Connection.class, name -> {
-                if (name.equals(failingOperation)) throw new SQLException(failingOperation);
-                if (name.equals("rollback")) rolledBack.set(true);
-                return name.equals("prepareStatement") ? statement : null;
-            });
-            DataSource ds = proxy(DataSource.class, name -> name.equals("getConnection") ? connection : null);
-            var ex = assertThrows(UploadJobPersistenceException.class, () -> new JdbcUploadJobRepository(ds).create(job()));
-            assertInstanceOf(SQLException.class, ex.getCause());
-            assertTrue(rolledBack.get());
-        }
+    @Test void insertFailureRollsBackAndNeverReturnsSuccess() {
+        var rollback = new AtomicBoolean();
+        var service = transactional(command -> { throw new IllegalStateException("insert failed"); }, false, rollback);
+        assertThrows(IllegalStateException.class, () -> service.createUploadJob(command()));
+        assertTrue(rollback.get());
     }
 
     @Test void commitWithUnknownOutcomeNeverReturnsSuccess() {
-        var commitReached = new AtomicBoolean();
-        PreparedStatement statement = proxy(PreparedStatement.class, name -> name.equals("executeUpdate") ? 1 : null);
-        Connection connection = proxy(Connection.class, name -> {
-            if (name.equals("commit")) {
-                commitReached.set(true); // The server may already have committed before the connection fails.
-                throw new SQLException("commit acknowledgement lost");
-            }
-            return name.equals("prepareStatement") ? statement : null;
-        });
-        DataSource ds = proxy(DataSource.class, name -> name.equals("getConnection") ? connection : null);
-        assertThrows(UploadJobPersistenceException.class, () -> new JdbcUploadJobRepository(ds).create(job()));
-        assertTrue(commitReached.get());
+        var commit = new AtomicBoolean();
+        var service = transactional(command -> commit.set(true), true, new AtomicBoolean());
+        assertThrows(TransactionException.class, () -> service.createUploadJob(command()));
+        assertTrue(commit.get());
     }
 
-    private static UploadJob job() {
-        Instant now = Instant.parse("2026-11-29T12:00:00Z");
-        return new UploadJob(UUID.randomUUID(), "key", UUID.randomUUID(), MediaUsage.PET_PROFILE, now, now);
+    private UploadJobPersistenceAdapter adapter(AtomicBoolean called) {
+        var repository = (UploadJobJpaRepository) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{UploadJobJpaRepository.class}, (proxy, method, args) -> {
+                    called.set(true);
+                    throw new IllegalStateException("repository unavailable");
+                });
+        return new UploadJobPersistenceAdapter(repository, new UploadJobPersistenceMapper());
     }
-    private interface Action { Object call(String method) throws Throwable; }
-    private static <T> T proxy(Class<T> type, Action action) {
-        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (p, m, args) -> action.call(m.getName())));
+
+    private CreateUploadJobUseCase transactional(com.louiekury.media.upload.application.port.out.CreateUploadJobPort port,
+            boolean failCommit, AtomicBoolean rollback) {
+        var manager = new AbstractPlatformTransactionManager() {
+            @Override protected Object doGetTransaction() { return new Object(); }
+            @Override protected void doBegin(Object transaction, org.springframework.transaction.TransactionDefinition definition) { }
+            @Override protected void doCommit(DefaultTransactionStatus status) {
+                if (failCommit) throw new org.springframework.transaction.TransactionSystemException("commit acknowledgement lost");
+            }
+            @Override protected void doRollback(DefaultTransactionStatus status) { rollback.set(true); }
+        };
+        var factory = new ProxyFactory(new CreateUploadJobService(port));
+        factory.addAdvice(new TransactionInterceptor(manager, new AnnotationTransactionAttributeSource()));
+        return (CreateUploadJobUseCase) factory.getProxy();
+    }
+
+    private CreateUploadJobCommand command() {
+        return CreateUploadJobCommand.of(UUID.randomUUID(), "key", UUID.randomUUID(), MediaUsage.PET_PROFILE,
+                CUTOFF, CUTOFF, null, null, null);
     }
 }

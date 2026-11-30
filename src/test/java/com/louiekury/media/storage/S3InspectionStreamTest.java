@@ -1,6 +1,6 @@
 package com.louiekury.media.storage;
 
-import com.louiekury.media.storage.adapter.out.S3MediaObjectStorage;
+import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import java.io.InputStream;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -59,8 +59,8 @@ class S3InspectionStreamTest {
         var builder = S3Client.builder().httpClient(httpClient).region(Region.US_EAST_1)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
                 .forcePathStyle(true);
-        try (var storage = new S3MediaObjectStorage(builder, "test-bucket")) {
-            assertEquals(3, storage.inspect("key").orElseThrow().size());
+        try (var storage = new S3MediaObjectStorageAdapter(builder, "test-bucket")) {
+            assertEquals(3, storage.getMediaObjectMetadata("key").orElseThrow().getSize());
             assertEquals(2, requests.get());
             assertEquals(0, reads.get());
             assertEquals(1, aborts.get());

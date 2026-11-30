@@ -1,7 +1,7 @@
 package com.louiekury.media.storage;
 
 import com.adobe.testing.s3mock.junit5.S3MockExtension;
-import com.louiekury.media.storage.adapter.out.S3MediaObjectStorage;
+import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.sun.net.httpserver.HttpServer;
@@ -36,19 +36,19 @@ class S3MediaObjectReadTest {
                 String key = "key-" + bytes.length;
                 client.putObject(b -> b.bucket("read-test-bucket").key(key),
                         software.amazon.awssdk.core.sync.RequestBody.fromBytes(bytes));
-                try (var stream = storage.get(key)) {
+                try (var stream = storage.getMediaObject(key)) {
                     assertArrayEquals(bytes, stream.readAllBytes());
                 }
             }
-            var missing = assertThrows(StorageException.class, () -> storage.get("absent"));
+            var missing = assertThrows(StorageException.class, () -> storage.getMediaObject("absent"));
             assertEquals(StorageFailure.OBJECT_NOT_FOUND, missing.getFailure());
         }
     }
 
     @Test void rejectsInvalidKeys() {
         try (var storage = storage(URI.create("http://127.0.0.1:1"), "bucket")) {
-            assertThrows(IllegalArgumentException.class, () -> storage.get(null));
-            assertThrows(IllegalArgumentException.class, () -> storage.get("  "));
+            assertThrows(IllegalArgumentException.class, () -> storage.getMediaObject(null));
+            assertThrows(IllegalArgumentException.class, () -> storage.getMediaObject("  "));
         }
     }
 
@@ -70,7 +70,7 @@ class S3MediaObjectReadTest {
             });
             server.start();
             try (var storage = storage(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "bucket")) {
-                var error = assertThrows(StorageException.class, () -> storage.get("key"));
+                var error = assertThrows(StorageException.class, () -> storage.getMediaObject("key"));
                 assertEquals(sample[2], error.getFailure().name(), sample[0] + " " + sample[1]);
             } finally { server.stop(0); }
         }
@@ -81,7 +81,7 @@ class S3MediaObjectReadTest {
         int port = server.getAddress().getPort();
         server.stop(0);
         try (var storage = storage(URI.create("http://127.0.0.1:" + port), "bucket")) {
-            var error = assertThrows(StorageException.class, () -> storage.get("key"));
+            var error = assertThrows(StorageException.class, () -> storage.getMediaObject("key"));
             assertEquals(StorageFailure.STORAGE_READ_ERROR, error.getFailure());
         }
     }
@@ -95,7 +95,7 @@ class S3MediaObjectReadTest {
         });
         server.start();
         try (var storage = storage(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "bucket");
-             var stream = storage.get("key")) {
+             var stream = storage.getMediaObject("key")) {
             assertThrows(IOException.class, stream::readAllBytes);
         } finally { server.stop(0); }
     }
@@ -116,18 +116,18 @@ class S3MediaObjectReadTest {
         });
         server.start();
         var executor = Executors.newSingleThreadExecutor();
-        try (var storage = new S3MediaObjectStorage(S3Client.builder()
+        try (var storage = new S3MediaObjectStorageAdapter(S3Client.builder()
                 .endpointOverride(URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
                 .region(Region.US_EAST_1).forcePathStyle(true)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
                 .httpClientBuilder(software.amazon.awssdk.http.apache.ApacheHttpClient.builder().maxConnections(1)), "bucket")) {
-            var pending = executor.submit(() -> storage.get("large"));
+            var pending = executor.submit(() -> storage.getMediaObject("large"));
             var stream = pending.get(3, TimeUnit.SECONDS);
             try (stream) {
                 assertEquals(42, stream.read());
                 releaseBody.countDown();
             }
-            try (var second = storage.get("another")) {
+            try (var second = storage.getMediaObject("another")) {
                 assertEquals(42, second.read());
                 second.readAllBytes();
             }
@@ -147,12 +147,12 @@ class S3MediaObjectReadTest {
             finally { exchange.close(); }
         });
         server.start();
-        try (var storage = new S3MediaObjectStorage(S3Client.builder()
+        try (var storage = new S3MediaObjectStorageAdapter(S3Client.builder()
                 .endpointOverride(URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
                 .region(Region.US_EAST_1).forcePathStyle(true)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
                 .overrideConfiguration(c -> c.apiCallAttemptTimeout(Duration.ofMillis(300))), "bucket")) {
-            var error = assertThrows(StorageException.class, () -> storage.get("key"));
+            var error = assertThrows(StorageException.class, () -> storage.getMediaObject("key"));
             assertEquals(StorageFailure.STORAGE_READ_ERROR, error.getFailure());
         } finally { release.countDown(); server.stop(0); }
     }
@@ -179,19 +179,19 @@ class S3MediaObjectReadTest {
             } finally { exchange.close(); }
         });
         server.start();
-        var storage = new S3MediaObjectStorage(S3Client.builder()
+        var storage = new S3MediaObjectStorageAdapter(S3Client.builder()
                 .endpointOverride(URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
                 .region(Region.US_EAST_1).forcePathStyle(true)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
                 .httpClientBuilder(software.amazon.awssdk.http.apache.ApacheHttpClient.builder()
                         .maxConnections(1).connectionAcquisitionTimeout(Duration.ofSeconds(2))), "bucket");
         try {
-            var stream = storage.get("stalled");
+            var stream = storage.getMediaObject("stalled");
             assertEquals(42, stream.read());
             var close = caller.submit(() -> { stream.close(); return null; });
             close.get(2, TimeUnit.SECONDS);
             assertEquals(1, release.getCount(), "server must still be stalled while closing");
-            try (var second = storage.get("next")) {
+            try (var second = storage.getMediaObject("next")) {
                 assertEquals(7, second.read());
             }
         } finally {
@@ -203,8 +203,8 @@ class S3MediaObjectReadTest {
         }
     }
 
-    private static S3MediaObjectStorage storage(URI endpoint, String bucket) {
-        return new S3MediaObjectStorage(S3Client.builder().endpointOverride(endpoint)
+    private static S3MediaObjectStorageAdapter storage(URI endpoint, String bucket) {
+        return new S3MediaObjectStorageAdapter(S3Client.builder().endpointOverride(endpoint)
                 .region(Region.US_EAST_1).forcePathStyle(true)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))), bucket);
     }

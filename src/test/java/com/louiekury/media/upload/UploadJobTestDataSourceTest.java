@@ -10,6 +10,15 @@ import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UploadJobTestDataSourceTest {
+    @Test void preservesHostPortAndQueryWhenSelectingDatabase() {
+        assertEquals("jdbc:mysql://127.0.0.1:13306/media_test_x",
+                UploadJobMySqlTest.withDatabase("jdbc:mysql://127.0.0.1:13306/", "media_test_x"));
+        assertEquals("jdbc:mysql://localhost:13306/media_test_x?useSSL=false",
+                UploadJobMySqlTest.withDatabase("jdbc:mysql://localhost:13306/mysql?useSSL=false", "media_test_x"));
+        assertEquals("jdbc:mysql://localhost/media_test_x?x=1",
+                UploadJobMySqlTest.withDatabase("jdbc:mysql://localhost?x=1", "media_test_x"));
+        assertThrows(IllegalArgumentException.class, () -> UploadJobMySqlTest.withDatabase("jdbc:fake://host", "x"));
+    }
     @Test void selectsIsolatedCatalogWithAndWithoutUrlDatabase() throws Exception {
         for (String url : new String[]{"jdbc:fake://localhost:13306", "jdbc:fake://localhost:13306/mysql?x=1"}) {
             var catalog = new AtomicReference<String>();

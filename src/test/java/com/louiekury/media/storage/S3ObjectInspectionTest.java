@@ -1,6 +1,6 @@
 package com.louiekury.media.storage;
 
-import com.louiekury.media.storage.adapter.out.S3MediaObjectStorage;
+import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.sun.net.httpserver.HttpServer;
@@ -31,11 +31,11 @@ class S3ObjectInspectionTest {
         });
         server.start();
         try (var storage = storage(server)) {
-            var object = storage.inspect("original-key").orElseThrow();
-            assertEquals("original-key", object.key());
-            assertEquals(3, object.size());
-            assertEquals("image/png", object.contentType());
-            assertNull(object.checksumSha256());
+            var object = storage.getMediaObjectMetadata("original-key").orElseThrow();
+            assertEquals("original-key", object.getKey());
+            assertEquals(3, object.getSize());
+            assertEquals("image/png", object.getContentType());
+            assertNull(object.getChecksumSha256());
             assertEquals(1, requests.get());
         } finally { server.stop(0); }
     }
@@ -58,10 +58,10 @@ class S3ObjectInspectionTest {
             server.start();
             try (var storage = storage(server)) {
                 if (code.equals("NoSuchKey")) {
-                    assertTrue(storage.inspect("key").isEmpty());
+                    assertTrue(storage.getMediaObjectMetadata("key").isEmpty());
                 } else {
                     assertEquals(StorageFailure.STORAGE_READ_ERROR,
-                            assertThrows(StorageException.class, () -> storage.inspect("key")).getFailure());
+                            assertThrows(StorageException.class, () -> storage.getMediaObjectMetadata("key")).getFailure());
                 }
                 assertEquals(2, requests.get());
             } finally { server.stop(0); }
@@ -74,8 +74,8 @@ class S3ObjectInspectionTest {
         server.createContext("/", exchange -> { requests.incrementAndGet(); exchange.close(); });
         server.start();
         try (var storage = storage(server)) {
-            assertThrows(IllegalArgumentException.class, () -> storage.inspect(null));
-            assertThrows(IllegalArgumentException.class, () -> storage.inspect("  "));
+            assertThrows(IllegalArgumentException.class, () -> storage.getMediaObjectMetadata(null));
+            assertThrows(IllegalArgumentException.class, () -> storage.getMediaObjectMetadata("  "));
             assertEquals(0, requests.get());
         } finally { server.stop(0); }
     }
@@ -92,11 +92,11 @@ class S3ObjectInspectionTest {
             });
             server.start();
             try (var storage = storage(server)) {
-                var object = storage.inspect("key").orElseThrow();
-                assertEquals(0, object.size());
-                assertEquals(type, object.checksumType());
-                if (type.equals("FULL_OBJECT")) assertEquals("YWJj", object.checksumSha256());
-                else assertNull(object.checksumSha256());
+                var object = storage.getMediaObjectMetadata("key").orElseThrow();
+                assertEquals(0, object.getSize());
+                assertEquals(type, object.getChecksumType());
+                if (type.equals("FULL_OBJECT")) assertEquals("YWJj", object.getChecksumSha256());
+                else assertNull(object.getChecksumSha256());
             } finally { server.stop(0); }
         }
     }
@@ -111,7 +111,7 @@ class S3ObjectInspectionTest {
             server.start();
             try (var storage = storage(server)) {
                 assertEquals(StorageFailure.STORAGE_READ_ERROR,
-                        assertThrows(StorageException.class, () -> storage.inspect("key")).getFailure());
+                        assertThrows(StorageException.class, () -> storage.getMediaObjectMetadata("key")).getFailure());
             } finally { server.stop(0); }
         }
     }
@@ -131,15 +131,15 @@ class S3ObjectInspectionTest {
         });
         server.start();
         try (var storage = storage(server)) {
-            var object = storage.inspect("key").orElseThrow();
-            assertEquals(3, object.size());
-            assertEquals("image/png", object.contentType());
+            var object = storage.getMediaObjectMetadata("key").orElseThrow();
+            assertEquals(3, object.getSize());
+            assertEquals("image/png", object.getContentType());
             assertEquals(2, requests.get());
         } finally { server.stop(0); }
     }
 
-    private static S3MediaObjectStorage storage(HttpServer server) {
-        return new S3MediaObjectStorage(S3Client.builder()
+    private static S3MediaObjectStorageAdapter storage(HttpServer server) {
+        return new S3MediaObjectStorageAdapter(S3Client.builder()
                 .endpointOverride(URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
                 .region(Region.US_EAST_1)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))

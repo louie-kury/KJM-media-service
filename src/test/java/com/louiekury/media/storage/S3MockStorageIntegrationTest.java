@@ -1,10 +1,10 @@
 package com.louiekury.media.storage;
 
 import com.adobe.testing.s3mock.junit5.S3MockExtension;
-import com.louiekury.media.storage.adapter.out.S3MediaObjectStorage;
+import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
-import com.louiekury.media.validation.domain.MediaType;
+import com.louiekury.media.shared.MediaType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
@@ -28,19 +28,19 @@ class S3MockStorageIntegrationTest {
     @Test void observesObjectAfterDelayedWrite() throws Exception {
         Path file = directory.resolve("delayed.png");
         try (S3Client client = S3.createS3ClientV2();
-             S3MediaObjectStorage storage = new S3MediaObjectStorage(S3Client.builder()
+             S3MediaObjectStorageAdapter storage = new S3MediaObjectStorageAdapter(S3Client.builder()
                      .endpointOverride(URI.create(S3.getServiceEndpoint()))
                      .region(Region.US_EAST_1).forcePathStyle(true)
                      .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))),
                      "observation-test-bucket")) {
             client.createBucket(b -> b.bucket("observation-test-bucket"));
-            assertTrue(storage.inspect("delayed.png").isEmpty());
+            assertTrue(storage.getMediaObjectMetadata("delayed.png").isEmpty());
             Files.write(file, new byte[] {1, 2, 3});
-            storage.put("delayed.png", file, MediaType.PNG, 3);
-            var observed = storage.inspect("delayed.png").orElseThrow();
-            assertEquals("delayed.png", observed.key());
-            assertEquals(3, observed.size());
-            assertEquals("image/png", observed.contentType());
+            storage.createMediaObject("delayed.png", file, MediaType.PNG, 3);
+            var observed = storage.getMediaObjectMetadata("delayed.png").orElseThrow();
+            assertEquals("delayed.png", observed.getKey());
+            assertEquals(3, observed.getSize());
+            assertEquals("image/png", observed.getContentType());
         }
     }
 
@@ -49,18 +49,18 @@ class S3MockStorageIntegrationTest {
         byte[] replacement = {4, 5, 6};
         Path file = directory.resolve("upload.png");
         try (S3Client client = S3.createS3ClientV2();
-             S3MediaObjectStorage storage = new S3MediaObjectStorage(S3Client.builder()
+             S3MediaObjectStorageAdapter storage = new S3MediaObjectStorageAdapter(S3Client.builder()
                      .endpointOverride(URI.create(S3.getServiceEndpoint()))
                      .region(Region.US_EAST_1).forcePathStyle(true)
                      .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))),
                      "media-test-bucket")) {
             client.createBucket(b -> b.bucket("media-test-bucket"));
             Files.write(file, original);
-            storage.put("test-file.png", file, MediaType.PNG, original.length);
+            storage.createMediaObject("test-file.png", file, MediaType.PNG, original.length);
             assertArrayEquals(original, client.getObjectAsBytes(b -> b.bucket("media-test-bucket").key("test-file.png")).asByteArray());
             Files.write(file, replacement);
             var error = assertThrows(StorageException.class,
-                    () -> storage.put("test-file.png", file, MediaType.PNG, replacement.length));
+                    () -> storage.createMediaObject("test-file.png", file, MediaType.PNG, replacement.length));
             assertEquals(StorageFailure.KEY_CONFLICT, error.getFailure());
             assertArrayEquals(original, client.getObjectAsBytes(b -> b.bucket("media-test-bucket").key("test-file.png")).asByteArray());
         }

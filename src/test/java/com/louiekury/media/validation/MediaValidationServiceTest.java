@@ -1,10 +1,10 @@
 package com.louiekury.media.validation;
 
-import com.louiekury.media.validation.adapter.out.FileSignatureDetector;
+import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
 import com.louiekury.media.validation.application.service.MediaValidationException;
-import com.louiekury.media.validation.application.service.MediaValidationService;
-import com.louiekury.media.validation.domain.MediaType;
-import com.louiekury.media.validation.domain.MediaUsage;
+import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
+import com.louiekury.media.shared.MediaType;
+import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.validation.domain.ValidationFailure;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,7 +17,7 @@ import java.util.Arrays;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MediaValidationServiceTest {
-    private final MediaValidationService service = new MediaValidationService(new FileSignatureDetector());
+    private final CreateMediaValidationService service = new CreateMediaValidationService(new MediaContentSignatureAdapter());
     private static final byte[] JPEG = {(byte) 0xff, (byte) 0xd8, (byte) 0xff, 0};
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     private static final byte[] WEBP = {'R', 'I', 'F', 'F', 8, 0, 0, 0, 'W', 'E', 'B', 'P'};
@@ -43,9 +43,9 @@ class MediaValidationServiceTest {
                 {"a.mp4", "video/mp4", MP4, 100_000_000L}}) {
             String name = (String) sample[0], mime = (String) sample[1];
             byte[] prefix = (byte[]) sample[2]; long limit = (long) sample[3];
-            var result = service.validate(MediaUsage.POST_ATTACHMENT, name, mime, sized(prefix, limit), OutputStream.nullOutputStream());
+            var result = service.createMediaValidation(MediaUsage.POST_ATTACHMENT, name, mime, sized(prefix, limit), OutputStream.nullOutputStream());
             assertEquals(limit, result.getSize());
-            var ex = assertThrows(MediaValidationException.class, () -> service.validate(
+            var ex = assertThrows(MediaValidationException.class, () -> service.createMediaValidation(
                     MediaUsage.POST_ATTACHMENT, name, mime, sized(prefix, limit + 1), OutputStream.nullOutputStream()));
             assertEquals(ValidationFailure.FILE_TOO_LARGE, ex.getReason());
         }
@@ -71,18 +71,18 @@ class MediaValidationServiceTest {
             }
         };
         var out = new ByteArrayOutputStream();
-        var result = service.validate(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", in, out);
+        var result = service.createMediaValidation(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", in, out);
         assertEquals(PNG.length, result.getSize());
         assertArrayEquals(PNG, out.toByteArray());
     }
 
     @Test void distinguishesReadAndWriteFailures() {
         InputStream broken = new InputStream() { @Override public int read() throws IOException { throw new IOException("read"); } };
-        var read = assertThrows(MediaValidationException.class, () -> service.validate(MediaUsage.POST_ATTACHMENT,
+        var read = assertThrows(MediaValidationException.class, () -> service.createMediaValidation(MediaUsage.POST_ATTACHMENT,
                 "a.jpg", "image/jpeg", broken, OutputStream.nullOutputStream()));
         assertEquals(ValidationFailure.READ_ERROR, read.getReason());
         OutputStream brokenOutput = new OutputStream() { @Override public void write(int b) throws IOException { throw new IOException("write"); } };
-        var write = assertThrows(MediaValidationException.class, () -> service.validate(MediaUsage.POST_ATTACHMENT,
+        var write = assertThrows(MediaValidationException.class, () -> service.createMediaValidation(MediaUsage.POST_ATTACHMENT,
                 "a.jpg", "image/jpeg", new ByteArrayInputStream(JPEG), brokenOutput));
         assertEquals(ValidationFailure.WRITE_ERROR, write.getReason());
     }
@@ -97,12 +97,12 @@ class MediaValidationServiceTest {
     private static final byte[] AUDIO_MP4 = {0, 0, 0, 20, 'f', 't', 'y', 'p', 'M', '4', 'A', ' ', 0, 0, 0, 0, 'm', 'p', '4', '2'};
 
     @Test void rejectsAudioMajorBrandInDirectDetection() {
-        var detector = new FileSignatureDetector();
-        assertNull(detector.detect(AUDIO_MP4, AUDIO_MP4.length));
+        var detector = new MediaContentSignatureAdapter();
+        assertNull(detector.getMediaContentType(AUDIO_MP4, AUDIO_MP4.length));
     }
 
     @Test void rejectsAudioMajorBrandInFragmentedScanner() {
-        var scanner = new FileSignatureDetector().mp4Scanner();
+        var scanner = new MediaContentSignatureAdapter().createMp4Scanner();
         for (byte value : AUDIO_MP4) scanner.accept(new byte[] {value}, 1);
         assertNull(scanner.result());
     }
@@ -132,7 +132,7 @@ class MediaValidationServiceTest {
             @Override public void write(int b) { written[0]++; }
             @Override public void write(byte[] b, int off, int len) { written[0] += len; }
         };
-        var error = assertThrows(MediaValidationException.class, () -> service.validate(MediaUsage.POST_ATTACHMENT,
+        var error = assertThrows(MediaValidationException.class, () -> service.createMediaValidation(MediaUsage.POST_ATTACHMENT,
                 "invalid.mp4", "video/mp4", counted, output));
         assertEquals(ValidationFailure.UNKNOWN_CONTENT, error.getReason());
         assertTrue(read[0] <= 4096, "확실히 잘못된 헤더를 확인한 후 파일 전체를 읽으면 안 됩니다");
@@ -158,7 +158,7 @@ class MediaValidationServiceTest {
 
     @Test void acceptsFileTypeBoxAtVideoSizeLimit() {
         for (boolean extended : new boolean[] {false, true}) {
-            var result = service.validate(MediaUsage.POST_ATTACHMENT, "a.mp4", "video/mp4",
+            var result = service.createMediaValidation(MediaUsage.POST_ATTACHMENT, "a.mp4", "video/mp4",
                     sized(fileTypeBox(100_000_000L, extended), 100_000_000L), OutputStream.nullOutputStream());
             assertEquals(100_000_000L, result.getSize());
         }
@@ -179,7 +179,7 @@ class MediaValidationServiceTest {
             @Override public void write(int b) { written[0]++; }
             @Override public void write(byte[] b, int off, int len) { written[0] += len; }
         };
-        assertThrows(MediaValidationException.class, () -> service.validate(MediaUsage.POST_ATTACHMENT,
+        assertThrows(MediaValidationException.class, () -> service.createMediaValidation(MediaUsage.POST_ATTACHMENT,
                 "a.mp4", "video/mp4", counted, output));
         assertTrue(read[0] <= 4096, "파일 제한을 초과하는 ftyp 크기 확인 후 추가로 읽으면 안 됩니다");
         assertEquals(0, written[0], "파일 제한을 초과하는 ftyp는 임시 출력에 쓰면 안 됩니다");
@@ -195,7 +195,7 @@ class MediaValidationServiceTest {
 
     @Test void rejectsOversizeAfterWritingPartialTemporaryOutput() {
         var out = new ByteArrayOutputStream();
-        var ex = assertThrows(MediaValidationException.class, () -> service.validate(MediaUsage.POST_ATTACHMENT,
+        var ex = assertThrows(MediaValidationException.class, () -> service.createMediaValidation(MediaUsage.POST_ATTACHMENT,
                 "a.jpg", "image/jpeg", sized(JPEG, 10_000_001), out));
         assertEquals(ValidationFailure.FILE_TOO_LARGE, ex.getReason());
         assertTrue(out.size() > 0, "실패해도 임시 출력이 존재하므로 호출자가 폐기해야 합니다");
@@ -210,7 +210,7 @@ class MediaValidationServiceTest {
             }
         };
         var out = new ByteArrayOutputStream();
-        var ex = assertThrows(MediaValidationException.class, () -> service.validate(MediaUsage.POST_ATTACHMENT,
+        var ex = assertThrows(MediaValidationException.class, () -> service.createMediaValidation(MediaUsage.POST_ATTACHMENT,
                 "a.jpg", "image/jpeg", broken, out));
         assertEquals(ValidationFailure.READ_ERROR, ex.getReason());
         assertTrue(out.size() > 0, "실패해도 임시 출력이 존재하므로 호출자가 폐기해야 합니다");
@@ -225,7 +225,7 @@ class MediaValidationServiceTest {
                 out.write(b, off, len);
             }
         };
-        var ex = assertThrows(MediaValidationException.class, () -> service.validate(MediaUsage.POST_ATTACHMENT,
+        var ex = assertThrows(MediaValidationException.class, () -> service.createMediaValidation(MediaUsage.POST_ATTACHMENT,
                 "a.jpg", "image/jpeg", sized(JPEG, 8192), broken));
         assertEquals(ValidationFailure.WRITE_ERROR, ex.getReason());
         assertTrue(out.size() > 0, "실패해도 임시 출력이 존재하므로 호출자가 폐기해야 합니다");
@@ -247,7 +247,7 @@ class MediaValidationServiceTest {
     private void exampleCaller(Path temporary, Path completed, InputStream input) throws IOException {
         try {
             try (var output = Files.newOutputStream(temporary)) {
-                service.validate(MediaUsage.POST_ATTACHMENT, "a.jpg", "image/jpeg", input, output);
+                service.createMediaValidation(MediaUsage.POST_ATTACHMENT, "a.jpg", "image/jpeg", input, output);
             }
             Files.move(temporary, completed);
         } finally {
@@ -257,14 +257,14 @@ class MediaValidationServiceTest {
 
     private void valid(MediaUsage usage, String name, String mime, byte[] bytes, MediaType type) {
         var out = new ByteArrayOutputStream();
-        var result = service.validate(usage, name, mime, new ByteArrayInputStream(bytes), out);
+        var result = service.createMediaValidation(usage, name, mime, new ByteArrayInputStream(bytes), out);
         assertEquals(type, result.getType());
         assertEquals(bytes.length, result.getSize());
         assertArrayEquals(bytes, out.toByteArray());
     }
 
     private void failure(ValidationFailure expected, MediaUsage usage, String name, String mime, byte[] bytes) {
-        var ex = assertThrows(MediaValidationException.class, () -> service.validate(usage, name, mime,
+        var ex = assertThrows(MediaValidationException.class, () -> service.createMediaValidation(usage, name, mime,
                 new ByteArrayInputStream(bytes), OutputStream.nullOutputStream()));
         assertEquals(expected, ex.getReason());
     }
