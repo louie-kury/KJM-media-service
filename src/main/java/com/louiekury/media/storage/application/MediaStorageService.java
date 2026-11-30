@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 public class MediaStorageService {
     private final MediaValidationService validator;
@@ -25,6 +26,13 @@ public class MediaStorageService {
 
     /** 입력 스트림은 호출자가 닫습니다. */
     public StoredObject store(MediaUsage usage, String filename, String contentType, InputStream input, String key) {
+        return store(usage, filename, contentType, input, key, validated -> {});
+    }
+
+    /** 검사가 끝난 임시 파일을 전송합니다. beforePut이 실패하면 PUT을 건너뛰고 임시 파일을 정리합니다. */
+    public StoredObject store(MediaUsage usage, String filename, String contentType, InputStream input, String key,
+                              Consumer<ValidatedMedia> beforePut) {
+        Objects.requireNonNull(beforePut);
         if (key == null || key.isBlank()) throw new IllegalArgumentException("key is required");
         Path file;
         try { file = temporaryFiles.create(); }
@@ -38,6 +46,7 @@ public class MediaStorageService {
             } catch (IOException error) {
                 throw new StorageException(StorageFailure.TEMPORARY_FILE_ERROR, key, error);
             }
+            beforePut.accept(validated);
             storage.put(key, file, validated.getType(), validated.getSize());
             result = new StoredObject(key, validated.getType(), validated.getSize());
         } catch (RuntimeException error) { failure = error; }
