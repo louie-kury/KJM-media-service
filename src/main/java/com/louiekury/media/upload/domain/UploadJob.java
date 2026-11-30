@@ -18,12 +18,7 @@ public record UploadJob(UUID jobId, String objectKey, UUID uploaderId, MediaUsag
         Objects.requireNonNull(jobId, "jobId");
         Objects.requireNonNull(uploaderId, "uploaderId");
         Objects.requireNonNull(usage, "usage");
-        Objects.requireNonNull(objectKey, "objectKey");
-        if (objectKey.isBlank() || objectKey.getBytes(StandardCharsets.UTF_8).length > 1024
-                || objectKey.codePoints().anyMatch(Character::isISOControl)
-                || !StandardCharsets.UTF_8.newEncoder().canEncode(objectKey)) {
-            throw new IllegalArgumentException("invalid object key");
-        }
+        validateObjectKey(objectKey);
         validateTime(createdAt);
         validateTime(updatedAt);
         if (fileName != null || contentType != null || fileSize != null) {
@@ -32,6 +27,15 @@ public record UploadJob(UUID jobId, String objectKey, UUID uploaderId, MediaUsag
                     || fileSize == null || fileSize <= 0) {
                 throw new IllegalArgumentException("invalid upload file metadata");
             }
+        }
+    }
+
+    public static void validateObjectKey(String objectKey) {
+        Objects.requireNonNull(objectKey, "objectKey");
+        if (objectKey.isBlank() || objectKey.getBytes(StandardCharsets.UTF_8).length > 1024
+                || objectKey.codePoints().anyMatch(Character::isISOControl)
+                || !StandardCharsets.UTF_8.newEncoder().canEncode(objectKey)) {
+            throw new IllegalArgumentException("invalid object key");
         }
     }
 

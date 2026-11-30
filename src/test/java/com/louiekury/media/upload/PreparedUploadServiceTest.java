@@ -24,6 +24,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -89,6 +90,23 @@ class PreparedUploadServiceTest {
         assertTrue(key.startsWith("dev/media/"));
         String suffix = key.substring("dev/media/".length());
         assertEquals(UUID.fromString(suffix).toString(), suffix);
+    }
+
+    @Test void acceptsPrefixAtTheUtf8ObjectKeyLimit() {
+        String prefix = "가".repeat(329);
+        var service = new PreparedUploadService(storage((key, path, type, size) -> {}), jobs, prefix);
+        var result = service.upload(owner, MediaUsage.PET_PROFILE, "a.png", "image/png", new ByteArrayInputStream(PNG));
+        assertEquals(1024, result.storedObject().key().getBytes(StandardCharsets.UTF_8).length);
+        assertEquals(result.storedObject().key(), jobs.created.get(0).objectKey());
+    }
+
+    @Test void rejectsInvalidPrefixesWhenServiceIsCreated() {
+        var media = storage((key, path, type, size) -> fail("unexpected PUT"));
+        for (String prefix : List.of("가".repeat(329) + "a", "dev/\nmedia", "dev/\uD800")) {
+            assertThrows(IllegalArgumentException.class, () -> new PreparedUploadService(media, jobs, prefix));
+        }
+        assertTrue(jobs.created.isEmpty());
+        assertEquals(0, puts);
     }
 
     @Test void rejectsInvalidInputsBeforeCreatingAJobOrPuttingAnObject() {
