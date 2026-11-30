@@ -107,6 +107,38 @@ class PreparedUploadServiceTest {
         assertFalse(Files.exists(temporary));
     }
 
+    @Test void rejectsTooLongFilenameBeforeReadingOrCreatingTemporaryFile() {
+        assertFilenameRejectedBeforeReading("x".repeat(252) + ".png");
+    }
+
+    @Test void rejectsInvalidUtf8FilenameBeforeReadingOrCreatingTemporaryFile() {
+        assertFilenameRejectedBeforeReading("\uD800.png");
+    }
+
+    private void assertFilenameRejectedBeforeReading(String filename) {
+        var service = service((key, path, type, size) -> fail("unexpected PUT"));
+        var input = new ByteArrayInputStream(PNG) {
+            int reads;
+
+            @Override public synchronized int read(byte[] buffer, int offset, int length) {
+                reads++;
+                return super.read(buffer, offset, length);
+            }
+
+            @Override public synchronized int read() {
+                reads++;
+                return super.read();
+            }
+        };
+        assertThrows(IllegalArgumentException.class,
+                () -> service.upload(owner, MediaUsage.PET_PROFILE, filename, "image/png", input));
+        assertAll(
+                () -> assertEquals(0, input.reads, "invalid filenames must be rejected before reading"),
+                () -> assertNull(temporary, "invalid filenames must not create a temporary file"),
+                () -> assertNull(jobs.attemptedId),
+                () -> assertEquals(0, puts));
+    }
+
     enum DbFailure { DUPLICATE, INSERT_FAILED, COMMIT_RESPONSE_LOST }
 
     @ParameterizedTest @EnumSource(DbFailure.class)

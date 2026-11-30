@@ -23,6 +23,9 @@ public class PreparedUploadService {
     /** uploaderId는 신뢰된 호출자가 전달하고 입력 스트림도 호출자가 닫습니다. */
     public Result upload(UUID uploaderId, MediaUsage usage, String filename, String contentType, InputStream input) {
         Objects.requireNonNull(uploaderId, "uploaderId");
+        if (filename != null && !filename.isBlank()) {
+            UploadJob.validateFileName(filename);
+        }
         String key = UUID.randomUUID().toString();
         var attempt = new PreparationAttempt();
         try {

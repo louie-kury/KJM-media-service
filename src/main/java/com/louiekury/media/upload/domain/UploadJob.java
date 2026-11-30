@@ -27,14 +27,18 @@ public record UploadJob(UUID jobId, String objectKey, UUID uploaderId, MediaUsag
         validateTime(createdAt);
         validateTime(updatedAt);
         if (fileName != null || contentType != null || fileSize != null) {
-            if (fileName == null || fileName.isBlank() || fileName.codePointCount(0, fileName.length()) > 255
-                    || !StandardCharsets.UTF_8.newEncoder().canEncode(fileName)) {
-                throw new IllegalArgumentException("invalid file name");
-            }
+            validateFileName(fileName);
             if (contentType == null || contentType.isBlank() || contentType.length() > 100
                     || fileSize == null || fileSize <= 0) {
                 throw new IllegalArgumentException("invalid upload file metadata");
             }
+        }
+    }
+
+    public static void validateFileName(String fileName) {
+        if (fileName == null || fileName.isBlank() || fileName.codePointCount(0, fileName.length()) > 255
+                || !StandardCharsets.UTF_8.newEncoder().canEncode(fileName)) {
+            throw new IllegalArgumentException("invalid file name");
         }
     }
 
