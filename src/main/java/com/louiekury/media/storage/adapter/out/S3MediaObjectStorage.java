@@ -2,6 +2,8 @@ package com.louiekury.media.storage.adapter.out;
 
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
+import com.louiekury.media.storage.application.model.ObservedObject;
+import com.louiekury.media.storage.application.port.out.MediaObjectInspector;
 import com.louiekury.media.storage.application.port.out.MediaObjectReader;
 import com.louiekury.media.storage.application.port.out.MediaObjectStorage;
 import com.louiekury.media.validation.domain.MediaType;
@@ -10,15 +12,18 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.Optional;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3ClientBuilder;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.ChecksumMode;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 
-public class S3MediaObjectStorage implements MediaObjectStorage, MediaObjectReader, AutoCloseable {
+public class S3MediaObjectStorage implements MediaObjectStorage, MediaObjectReader, MediaObjectInspector, AutoCloseable {
     private final S3Client client;
     private final String bucket;
 
@@ -27,6 +32,53 @@ public class S3MediaObjectStorage implements MediaObjectStorage, MediaObjectRead
         this.bucket = bucket;
         this.client = Objects.requireNonNull(builder)
                 .overrideConfiguration(c -> c.retryStrategy(r -> r.maxAttempts(1))).build();
+    }
+
+    @Override
+    public Optional<ObservedObject> inspect(String key) {
+        if (key == null || key.isBlank()) throw new IllegalArgumentException("key is required");
+        try {
+            var response = client.headObject(HeadObjectRequest.builder().bucket(bucket).key(key)
+                    .checksumMode(ChecksumMode.ENABLED).build());
+            return Optional.of(observed(key, response.contentLength(), response.contentType(),
+                    response.checksumSHA256(), response.checksumTypeAsString()));
+        } catch (S3Exception error) {
+            if (error.statusCode() == 404) {
+                return inspectWithGet(key);
+            }
+            throw new StorageException(StorageFailure.STORAGE_READ_ERROR, key, error);
+        } catch (SdkClientException error) {
+            throw new StorageException(StorageFailure.STORAGE_READ_ERROR, key, error);
+        }
+    }
+
+    private Optional<ObservedObject> inspectWithGet(String key) {
+        try {
+            var stream = client.getObject(GetObjectRequest.builder().bucket(bucket).key(key)
+                    .checksumMode(ChecksumMode.ENABLED).build());
+            try {
+                var response = stream.response();
+                return Optional.of(observed(key, response.contentLength(), response.contentType(),
+                        response.checksumSHA256(), response.checksumTypeAsString()));
+            } finally {
+                stream.abort();
+            }
+        } catch (S3Exception error) {
+            String code = error.awsErrorDetails() == null ? null : error.awsErrorDetails().errorCode();
+            if (error.statusCode() == 404 && "NoSuchKey".equals(code)) return Optional.empty();
+            throw new StorageException(StorageFailure.STORAGE_READ_ERROR, key, error);
+        } catch (SdkClientException error) {
+            throw new StorageException(StorageFailure.STORAGE_READ_ERROR, key, error);
+        }
+    }
+
+    private ObservedObject observed(String key, Long length, String contentType, String checksum, String checksumType) {
+        if (length == null || length < 0) {
+            throw new StorageException(StorageFailure.STORAGE_READ_ERROR, key,
+                    new IllegalStateException("invalid object length"));
+        }
+        return new ObservedObject(key, length, contentType,
+                "FULL_OBJECT".equals(checksumType) ? checksum : null, checksumType);
     }
 
     @Override

@@ -25,6 +25,25 @@ class S3MockStorageIntegrationTest {
             .withSecureConnection(false).build();
     @TempDir Path directory;
 
+    @Test void observesObjectAfterDelayedWrite() throws Exception {
+        Path file = directory.resolve("delayed.png");
+        try (S3Client client = S3.createS3ClientV2();
+             S3MediaObjectStorage storage = new S3MediaObjectStorage(S3Client.builder()
+                     .endpointOverride(URI.create(S3.getServiceEndpoint()))
+                     .region(Region.US_EAST_1).forcePathStyle(true)
+                     .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))),
+                     "observation-test-bucket")) {
+            client.createBucket(b -> b.bucket("observation-test-bucket"));
+            assertTrue(storage.inspect("delayed.png").isEmpty());
+            Files.write(file, new byte[] {1, 2, 3});
+            storage.put("delayed.png", file, MediaType.PNG, 3);
+            var observed = storage.inspect("delayed.png").orElseThrow();
+            assertEquals("delayed.png", observed.key());
+            assertEquals(3, observed.size());
+            assertEquals("image/png", observed.contentType());
+        }
+    }
+
     @Test void conditionalPutPreservesOriginalObjectOnConflict() throws Exception {
         byte[] original = {1, 2, 3};
         byte[] replacement = {4, 5, 6};
