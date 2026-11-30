@@ -50,7 +50,8 @@ public class MediaConfiguration {
     }
 
     @Bean
-    PreparedUploadService preparedUploadService(MediaStorageService storage, JdbcUploadJobRepository jobs) {
-        return new PreparedUploadService(storage, jobs);
+    PreparedUploadService preparedUploadService(MediaStorageService storage, JdbcUploadJobRepository jobs,
+            @Value("${media.s3.prefix:}") String keyPrefix) {
+        return new PreparedUploadService(storage, jobs, keyPrefix);
     }
 }
