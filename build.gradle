@@ -29,7 +29,7 @@ spotless {
         target javaStyleSources
         eclipse('4.39').configFile('config/format/eclipse-formatter.xml')
         removeUnusedImports()
-        importOrder('', '#')
+        importOrder('', '\\#')
         trimTrailingWhitespace()
         endWithNewline()
     }

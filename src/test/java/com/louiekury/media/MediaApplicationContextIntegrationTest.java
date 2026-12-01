@@ -1,10 +1,5 @@
 package com.louiekury.media;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
 import com.louiekury.media.storage.application.port.out.CreateMediaObjectPort;
@@ -18,6 +13,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MediaApplicationContextIntegrationTest {
     @Test

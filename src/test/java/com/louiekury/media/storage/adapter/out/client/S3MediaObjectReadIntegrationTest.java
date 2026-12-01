@@ -1,9 +1,5 @@
 package com.louiekury.media.storage.adapter.out.client;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-
 import com.adobe.testing.s3mock.junit5.S3MockExtension;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.storage.application.StorageException;
@@ -24,6 +20,10 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class S3MediaObjectReadIntegrationTest {
     @RegisterExtension

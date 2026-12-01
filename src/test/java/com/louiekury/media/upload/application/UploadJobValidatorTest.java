@@ -1,9 +1,5 @@
 package com.louiekury.media.upload.application;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-
 import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.shared.MediaUsage;
@@ -13,6 +9,10 @@ import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class UploadJobValidatorTest {
     private final UUID jobId = UUID.fromString("00112233-4455-6677-8899-aabbccddeeff");

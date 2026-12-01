@@ -1,10 +1,5 @@
 package com.louiekury.media.upload.adapter.out.persistence;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.upload.application.model.GetPreparedUploadJobsQuery;
@@ -16,6 +11,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class UploadJobPersistenceAdapterTest {
     private static final Instant CUTOFF = Instant.parse("2026-11-29T12:00:00Z");

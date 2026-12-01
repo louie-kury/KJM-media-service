@@ -1,12 +1,12 @@
 package com.louiekury.media.upload.domain;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-
 import com.louiekury.media.shared.MediaUsage;
 import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class UploadJobTest {
     private final UUID jobId = UUID.fromString("00112233-4455-6677-8899-aabbccddeeff");

@@ -1,9 +1,5 @@
 package com.louiekury.media.validation.application.createmediavalidation;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-
 import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.validation.application.port.out.GetMediaContentTypePort;
@@ -15,6 +11,10 @@ import java.io.OutputStream;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class CreateMediaValidationServiceTest {
     private static final int PNG_LIMIT_BYTES = 10_000_000;
