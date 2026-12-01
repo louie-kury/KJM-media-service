@@ -1,5 +1,6 @@
 package com.louiekury.media.storage.adapter.out.client;
 
+import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.shared.MediaType;
@@ -35,10 +36,14 @@ class S3MediaObjectStorageWireIntegrationTest {
         var current = new AtomicReference<byte[]>();
         var requests = new AtomicInteger();
         var condition = new AtomicReference<String>();
+        var method = new AtomicReference<String>();
+        var path = new AtomicReference<String>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             requests.incrementAndGet();
             condition.set(exchange.getRequestHeaders().getFirst("If-None-Match"));
+            method.set(exchange.getRequestMethod());
+            path.set(exchange.getRequestURI().getPath());
             byte[] body = exchange.getRequestBody().readAllBytes();
             String encoding = exchange.getRequestHeaders().getFirst("Content-Encoding");
             if (encoding != null && encoding.contains("aws-chunked")) body = decodeAwsChunks(body);
@@ -51,10 +56,16 @@ class S3MediaObjectStorageWireIntegrationTest {
             Path file = directory.resolve("upload");
             Files.write(file, original);
             storage.createMediaObject("new-key", file, MediaType.PNG, original.length);
+            assertEquals(1, requests.get());
+            assertEquals("PUT", method.get());
+            assertEquals("/test-bucket/new-key", path.get());
+            assertEquals("*", condition.get());
+            assertArrayEquals(original, current.get());
             Files.write(file, replacement);
             var failure = assertThrows(StorageException.class,
                     () -> storage.createMediaObject("new-key", file, MediaType.PNG, replacement.length));
             assertEquals(StorageFailure.KEY_CONFLICT, failure.getFailure());
+            assertEquals(ErrorCode.STORAGE_KEY_CONFLICT, failure.getErrorCode());
             assertEquals("*", condition.get());
             assertEquals(2, requests.get());
             assertArrayEquals(original, current.get());
@@ -78,6 +89,8 @@ class S3MediaObjectStorageWireIntegrationTest {
             var failure = assertThrows(StorageException.class,
                     () -> storage.createMediaObject("unknown-key", file, MediaType.PNG, 3));
             assertEquals(StorageFailure.STORAGE_OUTCOME_UNKNOWN, failure.getFailure());
+            assertEquals(ErrorCode.STORAGE_OUTCOME_UNKNOWN, failure.getErrorCode());
+            assertNotNull(failure.getCause());
             assertEquals("unknown-key", failure.getKey());
             assertEquals(1, requests.get());
         } finally { server.stop(0); }
@@ -108,6 +121,8 @@ class S3MediaObjectStorageWireIntegrationTest {
                 var failure = assertThrows(StorageException.class,
                         () -> storage.createMediaObject("original-key", file, MediaType.PNG, 3));
                 assertEquals(sample[1], failure.getFailure().name(), "HTTP " + status);
+                assertEquals(status == 412 ? "STORAGE_KEY_CONFLICT" : sample[1], failure.getErrorCode().name());
+                assertNotNull(failure.getCause());
                 assertEquals("original-key", failure.getKey());
                 assertEquals("/test-bucket/original-key", path.get());
                 assertEquals(1, requests.get(), "HTTP " + status + " must not be retried");

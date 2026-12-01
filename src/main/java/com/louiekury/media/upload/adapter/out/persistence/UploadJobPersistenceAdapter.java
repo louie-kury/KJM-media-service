@@ -13,7 +13,9 @@ import java.util.Optional;
 import java.util.UUID;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.annotation.Transactional;
 
 @RequiredArgsConstructor
@@ -25,7 +27,12 @@ public class UploadJobPersistenceAdapter implements CreateUploadJobPort, GetUplo
 
     @Override
     public void createUploadJob(UploadJob job) {
-        repository.save(mapper.toEntity(Objects.requireNonNull(job)));
+        UploadJobJpaEntity entity = mapper.toEntity(Objects.requireNonNull(job));
+        try {
+            repository.insert(entity);
+        } catch (TransactionException | DataAccessException error) {
+            throw UploadJobWriteFailure.atTransactionBoundary(error);
+        }
     }
 
     @Override

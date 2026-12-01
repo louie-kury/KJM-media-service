@@ -1,5 +1,9 @@
 package com.louiekury.media.upload.application.createpreparedupload;
 
+import com.louiekury.media.domain.exception.BusinessException;
+import com.louiekury.media.domain.exception.ErrorCode;
+import com.louiekury.media.shared.MediaType;
+import org.junit.jupiter.api.function.Executable;
 import com.louiekury.media.storage.adapter.out.file.LocalTemporaryMediaFileAdapter;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
 import com.louiekury.media.storage.application.StorageException;
@@ -120,7 +124,7 @@ class CreatePreparedUploadServiceIntegrationTest {
     @DisplayName("업로더나 파일 정보가 유효하지 않으면 준비 기록과 객체를 생성하지 않는다")
     void rejectsInvalidInputsBeforeCreatingAJobOrPuttingAnObject() {
         var service = service((key, path, type, size) -> fail("unexpected PUT"));
-        assertThrows(NullPointerException.class, () -> service.upload(null, MediaUsage.PET_PROFILE,
+        assertInvalidInput(() -> service.upload(null, MediaUsage.PET_PROFILE,
                 "a.png", "image/png", new ByteArrayInputStream(PNG)));
         assertThrows(MediaValidationException.class, () -> service.upload(owner, MediaUsage.PET_PROFILE,
                 "a.png", "image/png", new ByteArrayInputStream(new byte[0])));
@@ -144,7 +148,7 @@ class CreatePreparedUploadServiceIntegrationTest {
         var job = jobs.findById(result.getJobId()).orElseThrow();
         assertEquals(maxName, job.getFileName());
         assertEquals((long) maxBytes.length, job.getFileSizeBytes());
-        assertThrows(IllegalArgumentException.class, () -> service.upload(owner, MediaUsage.PET_PROFILE,
+        assertInvalidInput(() -> service.upload(owner, MediaUsage.PET_PROFILE,
                 "x" + maxName, "image/png", new ByteArrayInputStream(PNG)));
         assertThrows(MediaValidationException.class, () -> service.upload(owner, MediaUsage.PET_PROFILE,
                 maxName, "image/png", new ByteArrayInputStream(Arrays.copyOf(maxBytes, maxBytes.length + 1))));
@@ -180,13 +184,17 @@ class CreatePreparedUploadServiceIntegrationTest {
                 return super.read();
             }
         };
-        assertThrows(IllegalArgumentException.class,
+        assertInvalidInput(
                 () -> service.upload(owner, MediaUsage.PET_PROFILE, filename, "image/png", input));
         assertAll(
                 () -> assertEquals(0, input.reads, "invalid filenames must be rejected before reading"),
                 () -> assertNull(temporary, "invalid filenames must not create a temporary file"),
                 () -> assertNull(jobs.attemptedId),
                 () -> assertEquals(0, puts));
+    }
+
+    private static void assertInvalidInput(Executable action) {
+        assertEquals(ErrorCode.INVALID_UPLOAD_INPUT, assertThrows(BusinessException.class, action).getErrorCode());
     }
 
     enum DbFailure { DUPLICATE, INSERT_FAILED, COMMIT_RESPONSE_LOST }
@@ -203,6 +211,7 @@ class CreatePreparedUploadServiceIntegrationTest {
         };
         var thrown = assertThrows(PreparedUploadException.class, () -> service.upload(owner, MediaUsage.PET_PROFILE,
                 "a.png", "image/png", new ByteArrayInputStream(PNG)));
+        assertEquals(ErrorCode.PREPARED_UPLOAD_FAILED, thrown.getErrorCode());
         assertSame(error, thrown.getCause());
         assertEquals(jobs.attemptedId, thrown.getJobId());
         assertEquals(failure == DbFailure.COMMIT_RESPONSE_LOST, jobs.findById(thrown.getJobId()).isPresent());
@@ -212,15 +221,22 @@ class CreatePreparedUploadServiceIntegrationTest {
 
     @DisplayName("객체 저장이 실패하면 작업 ID로 준비 기록 하나와 실패 원인을 확인할 수 있다")
     @ParameterizedTest
-    @EnumSource(value = StorageFailure.class, names = {"KEY_CONFLICT", "STORAGE_REJECTED", "STORAGE_OUTCOME_UNKNOWN"})
+    @EnumSource(value = StorageFailure.class, names = {"KEY_CONFLICT", "STORAGE_CONCURRENT_CONFLICT", "STORAGE_REJECTED", "STORAGE_OUTCOME_UNKNOWN"})
     void failedPutLeavesOneTraceablePreparedRecord(StorageFailure failure) {
-        var service = service((key, path, type, size) -> { throw new StorageException(failure, key); });
+        var sdkFailure = new RuntimeException("internal SDK details");
+        var service = service((key, path, type, size) -> { throw new StorageException(failure, key, sdkFailure); });
         var thrown = assertThrows(PreparedUploadException.class, () -> service.upload(owner, MediaUsage.PET_PROFILE,
                 "a.png", "image/png", new ByteArrayInputStream(PNG)));
         var cause = assertInstanceOf(StorageException.class, thrown.getCause());
         var job = jobs.findById(thrown.getJobId()).orElseThrow();
         assertEquals(job.getObjectKey(), cause.getKey());
         assertEquals(failure, cause.getFailure());
+        assertEquals(failure == StorageFailure.KEY_CONFLICT ? "STORAGE_KEY_CONFLICT" : failure.name(),
+                thrown.getErrorCode().name());
+        assertEquals(cause.getErrorCode(), thrown.getErrorCode());
+        assertSame(sdkFailure, cause.getCause());
+        assertFalse(thrown.getMessage().contains(sdkFailure.getMessage()));
+        assertFalse(cause.getMessage().contains(cause.getKey()));
         assertEquals("PREPARED", job.getStatus());
         assertEquals(1, jobs.created.size());
         assertEquals(1, puts);
@@ -238,6 +254,28 @@ class CreatePreparedUploadServiceIntegrationTest {
         var job = jobs.findById(thrown.getJobId()).orElseThrow();
         assertEquals(job.getObjectKey(), cause.getStorageResult().getKey());
         assertEquals(PNG.length, cause.getStorageResult().getSizeBytes());
+        assertEquals(MediaType.PNG, cause.getStorageResult().getType());
+        assertEquals(ErrorCode.STORED_CLEANUP_FAILED, thrown.getErrorCode());
+        assertInstanceOf(IOException.class, cause.getCause());
+        assertEquals(1, puts);
+    }
+
+    @Test
+    @DisplayName("PUT과 임시 파일 삭제가 모두 실패하면 작업 UUID와 저장 원인에 삭제 오류가 남는다")
+    void putAndCleanupFailuresPreserveBothCauses() {
+        failCleanup = true;
+        var sdkFailure = new RuntimeException("internal SDK details");
+        var service = service((key, path, type, size) -> {
+            throw new StorageException(StorageFailure.STORAGE_OUTCOME_UNKNOWN, key, sdkFailure);
+        });
+        var thrown = assertThrows(PreparedUploadException.class, () -> service.upload(owner,
+                MediaUsage.PET_PROFILE, "photo.png", "image/png", new ByteArrayInputStream(PNG)));
+        assertEquals(ErrorCode.STORAGE_OUTCOME_UNKNOWN, thrown.getErrorCode());
+        var storageFailure = assertInstanceOf(StorageException.class, thrown.getCause());
+        assertSame(sdkFailure, storageFailure.getCause());
+        assertEquals(1, storageFailure.getSuppressed().length);
+        assertInstanceOf(IOException.class, storageFailure.getSuppressed()[0]);
+        assertEquals(jobs.findById(thrown.getJobId()).orElseThrow().getObjectKey(), storageFailure.getKey());
         assertEquals(1, puts);
     }
 

@@ -1,6 +1,7 @@
 package com.louiekury.media.storage.application;
 
-public class StorageException extends RuntimeException {
+import com.louiekury.media.domain.exception.BusinessException;
+public class StorageException extends BusinessException {
     private final StorageFailure failure;
     private final String key;
 
@@ -8,7 +9,7 @@ public class StorageException extends RuntimeException {
         this(failure, key, null);
     }
     public StorageException(StorageFailure failure, String key, Throwable cause) {
-        super(failure.name(), cause);
+        super(failure.getErrorCode(), cause);
         this.failure = failure;
         this.key = key;
     }

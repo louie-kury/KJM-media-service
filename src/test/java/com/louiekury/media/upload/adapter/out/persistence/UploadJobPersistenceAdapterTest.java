@@ -1,5 +1,8 @@
 package com.louiekury.media.upload.adapter.out.persistence;
 
+import com.louiekury.media.domain.exception.BusinessException;
+import com.louiekury.media.domain.exception.ErrorCode;
+import org.junit.jupiter.api.function.Executable;
 import com.louiekury.media.upload.application.model.GetPreparedUploadJobsQuery;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import java.lang.reflect.Proxy;
@@ -21,7 +24,7 @@ class UploadJobPersistenceAdapterTest {
         for (Instant invalid : new Instant[]{Instant.MIN, Instant.MAX,
                 Instant.parse("0999-12-31T23:59:59.999999Z"), Instant.parse("+10000-01-01T00:00:00Z")}) {
             called.set(false);
-            assertThrows(IllegalArgumentException.class,
+            assertInvalidQuery(
                     () -> adapter.getPreparedUploadJobs(GetPreparedUploadJobsQuery.of(invalid, 1, null)));
             assertFalse(called.get());
         }
@@ -42,7 +45,7 @@ class UploadJobPersistenceAdapterTest {
         for (Instant invalid : new Instant[]{Instant.MIN, Instant.MAX.truncatedTo(java.time.temporal.ChronoUnit.MICROS),
                 Instant.parse("0999-12-31T23:59:59.999999Z"), Instant.parse("+10000-01-01T00:00:00Z")}) {
             called.set(false);
-            assertThrows(IllegalArgumentException.class,
+            assertInvalidQuery(
                     () -> adapter.getPreparedUploadJobs(GetPreparedUploadJobsQuery.of(
                             CUTOFF, 1, UploadJobCursor.of(invalid, UUID.randomUUID()))));
             assertFalse(called.get());
@@ -66,6 +69,20 @@ class UploadJobPersistenceAdapterTest {
         assertThrows(IllegalStateException.class,
                 () -> adapter.getPreparedUploadJobs(GetPreparedUploadJobsQuery.of(CUTOFF, 1, null)));
         assertTrue(called.get());
+    }
+
+    @Test
+    @DisplayName("후보 조회의 필수값과 페이지 크기가 잘못되면 조회 입력 오류로 분류한다")
+    void rejectsInvalidQueryFields() {
+        assertInvalidQuery(() -> GetPreparedUploadJobsQuery.of(null, 1, null));
+        assertInvalidQuery(() -> GetPreparedUploadJobsQuery.of(CUTOFF, 0, null));
+        assertInvalidQuery(() -> GetPreparedUploadJobsQuery.of(CUTOFF, 101, null));
+        assertInvalidQuery(() -> UploadJobCursor.of(null, UUID.randomUUID()));
+        assertInvalidQuery(() -> UploadJobCursor.of(CUTOFF, null));
+    }
+
+    private static void assertInvalidQuery(Executable action) {
+        assertEquals(ErrorCode.INVALID_UPLOAD_QUERY, assertThrows(BusinessException.class, action).getErrorCode());
     }
 
     private UploadJobPersistenceAdapter adapter(AtomicBoolean called) {

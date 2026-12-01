@@ -1,8 +1,9 @@
 package com.louiekury.media.upload.application.model;
 
+import com.louiekury.media.domain.exception.BusinessException;
+import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.upload.application.UploadJobValidator;
 import java.time.Instant;
-import java.util.Objects;
 import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Builder;
@@ -17,9 +18,10 @@ public class UploadJobCursor {
     private final UUID jobId;
 
     public static UploadJobCursor of(Instant updatedAt, UUID jobId) {
-        Objects.requireNonNull(updatedAt, "updatedAt");
-        Objects.requireNonNull(jobId, "jobId");
-        UploadJobValidator.validateTime(updatedAt);
+        if (jobId == null) {
+            throw new BusinessException(ErrorCode.INVALID_UPLOAD_QUERY, "jobId is required");
+        }
+        UploadJobValidator.validateTime(updatedAt, ErrorCode.INVALID_UPLOAD_QUERY);
         return builder().updatedAt(updatedAt).jobId(jobId).build();
     }
 }

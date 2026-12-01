@@ -1,5 +1,6 @@
 package com.louiekury.media.upload.adapter.out.persistence;
 
+import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.upload.application.UploadJobValidator;
 import com.louiekury.media.upload.domain.UploadJob;
@@ -27,7 +28,11 @@ public class UploadJobPersistenceMapper {
                 toUuid(entity.getUploaderId()), MediaUsage.valueOf(entity.getUsage()),
                 entity.getCreatedAt().toInstant(ZoneOffset.UTC), entity.getUpdatedAt().toInstant(ZoneOffset.UTC),
                 entity.getFileName(), entity.getContentType(), entity.getFileSizeBytes());
-        UploadJobValidator.validate(job);
+        try {
+            UploadJobValidator.validate(job);
+        } catch (BusinessException failure) {
+            throw new IllegalStateException("Invalid stored upload job", failure);
+        }
         return job;
     }
 
