@@ -140,6 +140,8 @@ class UploadJobMySqlIntegrationTest {
             assertConflict(() -> repository.create(duplicateId), "UPLOAD_JOB_ID_CONFLICT", "PRIMARY", writeProbe);
             var duplicateKey = new UploadJob(UUID.randomUUID(), job.getObjectKey(), job.getUploaderId(), job.getUsage(), time, time);
             assertConflict(() -> repository.create(duplicateKey), "UPLOAD_OBJECT_KEY_CONFLICT", "uk_upload_job_object_key", writeProbe);
+            assertConflictWhenRollbackAlsoFails(repository, duplicateId, ErrorCode.UPLOAD_JOB_ID_CONFLICT, writeProbe);
+            assertConflictWhenRollbackAlsoFails(repository, duplicateKey, ErrorCode.UPLOAD_OBJECT_KEY_CONFLICT, writeProbe);
             assertEquals(job, repository.findById(job.getJobId()).orElseThrow());
             assertTrue(repository.findById(duplicateKey.getJobId()).isEmpty());
             var first = new UploadJob(UUID.randomUUID(), "race", job.getUploaderId(), job.getUsage(), time, time);
@@ -157,8 +159,8 @@ class UploadJobMySqlIntegrationTest {
     }
 
     @Test
-    @DisplayName("MySQL 연결 언어가 한국어여도 운영 풀이 PK와 객체 키 중복을 구별한다")
-    void classifiesDuplicatesWithKoreanConnectionLocale() throws Exception {
+    @DisplayName("MySQL 연결 언어가 한국어이고 JDBC 오류에 SQL을 붙여도 운영 풀이 고유 제약을 구별한다")
+    void classifiesDuplicatesWithKoreanConnectionLocaleAndQueryDiagnostics() throws Exception {
         String url = required("MEDIA_TEST_JDBC_URL");
         String user = required("MEDIA_TEST_DB_USER");
         String password = required("MEDIA_TEST_DB_PASSWORD");
@@ -170,7 +172,7 @@ class UploadJobMySqlIntegrationTest {
         try {
             String schemaUrl = withDatabase(url, schema);
             String koreanUrl = schemaUrl + (schemaUrl.contains("?") ? "&" : "?")
-                    + "sessionVariables=lc_messages%3D%27ko_KR%27";
+                    + "sessionVariables=lc_messages%3D%27ko_KR%27&dumpQueriesOnException=true";
             try (Connection connection = DriverManager.getConnection(koreanUrl, user, password);
                     Statement sql = connection.createStatement()) {
                 assertEquals("ko_KR", sessionLocale(sql));
@@ -203,8 +205,11 @@ class UploadJobMySqlIntegrationTest {
                 var keyError = assertThrows(BusinessException.class, () -> access.create(sameKey));
                 assertEquals(ErrorCode.UPLOAD_JOB_ID_CONFLICT, pkError.getErrorCode());
                 assertEquals(ErrorCode.UPLOAD_OBJECT_KEY_CONFLICT, keyError.getErrorCode());
-                assertEquals(1062, sqlCause(pkError).getErrorCode());
-                assertEquals(1062, sqlCause(keyError).getErrorCode());
+                for (var cause : List.of(sqlCause(pkError), sqlCause(keyError),
+                        verifyUnknownUniqueConstraint(context.getBean(DataSource.class), access, job))) {
+                    assertEquals(1062, cause.getErrorCode());
+                    assertTrue(cause.getMessage().contains("Query being executed when exception was thrown:"));
+                }
             }
         } finally {
             try (Connection connection = server.getConnection(); Statement sql = connection.createStatement()) {
@@ -219,7 +224,28 @@ class UploadJobMySqlIntegrationTest {
             return rows.getString(1);
         }
     }
-    private static void verifyUnknownUniqueConstraint(DataSource isolated, JpaUploadJobAccess repository,
+
+    private static void assertConflictWhenRollbackAlsoFails(JpaUploadJobAccess repository, UploadJob duplicate,
+            ErrorCode expected, UploadJobMySqlWriteProbe probe) {
+        probe.events.clear();
+        probe.observe = true;
+        probe.loseRollbackReply = true;
+        try {
+            var failure = assertThrows(BusinessException.class, () -> repository.create(duplicate));
+            assertEquals(expected, failure.getErrorCode());
+            assertEquals("08006", sqlCause(failure).getSQLState());
+            assertEquals("test rollback reply lost", sqlCause(failure).getMessage());
+            assertEquals(1, failure.getSuppressed().length);
+            var insertFailure = assertInstanceOf(BusinessException.class, failure.getSuppressed()[0]);
+            assertEquals(expected, insertFailure.getErrorCode());
+            assertEquals(1062, sqlCause(insertFailure).getErrorCode());
+            assertEquals(List.of("INSERT before JDBC commit", "INSERT failed 1062", "JDBC rollback"), probe.events);
+        } finally {
+            probe.observe = false;
+            probe.loseRollbackReply = false;
+        }
+    }
+    private static SQLException verifyUnknownUniqueConstraint(DataSource isolated, JpaUploadJobAccess repository,
             UploadJob sample) throws SQLException {
         try (Connection connection = isolated.getConnection(); Statement statement = connection.createStatement()) {
             statement.execute("ALTER TABLE upload_job ADD UNIQUE KEY uk_test_filename (file_name)");
@@ -238,6 +264,7 @@ class UploadJobMySqlIntegrationTest {
         assertTrue(cause.getMessage().contains("uk_upload_job_object_key"));
         assertEquals(first, repository.findById(first.getJobId()).orElseThrow());
         assertTrue(repository.findById(second.getJobId()).isEmpty());
+        return cause;
     }
     private static void verifyCandidatePagination(JpaUploadJobAccess repository, EntityManagerFactory factory) {
         Instant cutoff = Instant.parse("2020-01-01T00:00:00.123456Z");

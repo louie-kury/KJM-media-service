@@ -7,13 +7,16 @@ import java.sql.SQLRecoverableException;
 import java.sql.SQLTimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.springframework.dao.DataAccessException;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.HeuristicCompletionException;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.UnexpectedRollbackException;
 
 final class UploadJobWriteFailure {
-    // Connector/J includes the violated MySQL index at the end, after the duplicate value.
+    // Connector/J 9.7 appends the query between this marker and two final newlines.
+    private static final String QUERY_DIAGNOSTIC = "\n\nQuery being executed when exception was thrown:\n";
     private static final Pattern DUPLICATE = Pattern.compile(
             "Duplicate entry '.*' for key '(?:upload_job\\.)?(PRIMARY|uk_upload_job_object_key)'", Pattern.DOTALL);
 
@@ -25,7 +28,7 @@ final class UploadJobWriteFailure {
             if (cause instanceof SQLException first) {
                 for (SQLException sql = first; sql != null; sql = sql.getNextException()) {
                     if (sql.getErrorCode() == 1062 && sql.getMessage() != null) {
-                        Matcher key = DUPLICATE.matcher(sql.getMessage());
+                        Matcher key = serverDuplicateDiagnostic(sql.getMessage());
                         if (key.matches()) {
                             ErrorCode code = "PRIMARY".equals(key.group(1))
                                     ? ErrorCode.UPLOAD_JOB_ID_CONFLICT : ErrorCode.UPLOAD_OBJECT_KEY_CONFLICT;
@@ -38,13 +41,36 @@ final class UploadJobWriteFailure {
         return new BusinessException(ErrorCode.UPLOAD_JOB_WRITE_FAILED, failure);
     }
 
-    static RuntimeException atTransactionBoundary(RuntimeException failure) {
+    private static Matcher serverDuplicateDiagnostic(String message) {
+        Matcher key = DUPLICATE.matcher(message);
+        int queryStart = message.indexOf(QUERY_DIAGNOSTIC);
+        if (queryStart >= 0 && message.endsWith("\n\n")) {
+            // If the marker also occurs in the value or query, the boundary is ambiguous.
+            int diagnosticEnd = queryStart == message.lastIndexOf(QUERY_DIAGNOSTIC) ? queryStart : 0;
+            key.region(0, diagnosticEnd);
+        }
+        return key;
+    }
+
+    static RuntimeException atTransactionBoundary(RuntimeException failure, BusinessException insertFailure) {
+        if (insertFailure != null) {
+            if (failure == insertFailure) {
+                return failure;
+            }
+            var result = new BusinessException(insertFailure.getErrorCode(), failure);
+            if (!(failure instanceof TransactionSystemException tx) || tx.getApplicationException() != insertFailure) {
+                result.addSuppressed(insertFailure);
+            }
+            return result;
+        }
+        if (!(failure instanceof TransactionException || failure instanceof DataAccessException)) {
+            return failure;
+        }
         if (failure instanceof CannotCreateTransactionException || failure instanceof UnexpectedRollbackException) {
             return new BusinessException(ErrorCode.UPLOAD_JOB_WRITE_FAILED, failure);
         }
         if (failure instanceof TransactionSystemException tx && tx.getApplicationException() != null) {
-            // The write already failed and Spring subsequently failed to roll back.
-            return new BusinessException(ErrorCode.UPLOAD_JOB_WRITE_FAILED, failure);
+            return new BusinessException(ErrorCode.UPLOAD_JOB_WRITE_FAILED, tx);
         }
         if (failure instanceof HeuristicCompletionException heuristic) {
             return switch (heuristic.getOutcomeState()) {

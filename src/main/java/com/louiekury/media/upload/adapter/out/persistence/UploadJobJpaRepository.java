@@ -1,7 +1,9 @@
 package com.louiekury.media.upload.adapter.out.persistence;
 
+import com.louiekury.media.domain.exception.BusinessException;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.function.Consumer;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -12,11 +14,13 @@ import org.springframework.transaction.annotation.Transactional;
 
 public interface UploadJobJpaRepository extends JpaRepository<UploadJobJpaEntity, byte[]> {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    default void insert(UploadJobJpaEntity entity) {
+    default void insert(UploadJobJpaEntity entity, Consumer<BusinessException> recordFailure) {
         try {
             saveAndFlush(entity);
         } catch (DataAccessException error) {
-            throw UploadJobWriteFailure.atFlush(error);
+            BusinessException failure = UploadJobWriteFailure.atFlush(error);
+            recordFailure.accept(failure);
+            throw failure;
         }
     }
 

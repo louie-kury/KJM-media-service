@@ -20,6 +20,7 @@ final class UploadJobMySqlWriteProbe extends DelegatingDataSource {
     final List<String> events = new ArrayList<>();
     boolean observe;
     boolean loseCommitReply;
+    boolean loseRollbackReply;
     volatile CyclicBarrier insertBarrier;
 
     UploadJobMySqlWriteProbe(DataSource delegate) {
@@ -39,6 +40,12 @@ final class UploadJobMySqlWriteProbe extends DelegatingDataSource {
                         }
                         events.add("commit returned");
                         return null;
+                    }
+                    if (observe && loseRollbackReply && method.getName().equals("rollback")
+                            && method.getParameterCount() == 0) {
+                        events.add("JDBC rollback");
+                        connection.rollback();
+                        throw new SQLRecoverableException("test rollback reply lost", "08006");
                     }
                     Object result = invoke(connection, method, args);
                     if ((observe || insertBarrier != null) && result instanceof PreparedStatement statement

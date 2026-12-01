@@ -24,6 +24,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.transaction.TransactionSystemException;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -215,6 +216,31 @@ class CreatePreparedUploadServiceIntegrationTest {
         assertSame(error, thrown.getCause());
         assertEquals(jobs.attemptedId, thrown.getJobId());
         assertEquals(failure == DbFailure.COMMIT_RESPONSE_LOST, jobs.findById(thrown.getJobId()).isPresent());
+        assertEquals(0, puts);
+        assertFalse(Files.exists(temporary));
+    }
+
+    @DisplayName("DB 충돌 뒤 롤백까지 실패해도 준비 업로드는 작업 ID와 오류를 전달하고 PUT을 건너뛴다")
+    @ParameterizedTest
+    @EnumSource(value = ErrorCode.class, names = {"UPLOAD_JOB_ID_CONFLICT", "UPLOAD_OBJECT_KEY_CONFLICT"})
+    void rollbackFailureKeepsConflictAndPreventsPut(ErrorCode code) {
+        var service = service((key, path, type, size) -> fail("unexpected PUT"));
+        var insertCause = new SQLException("duplicate", "23000", 1062);
+        var rollbackCause = new SQLException("rollback connection lost", "08006");
+        var rollback = new TransactionSystemException("rollback failed", rollbackCause);
+        rollback.initApplicationException(new BusinessException(code, insertCause));
+        var error = new BusinessException(code, rollback);
+        jobs.onCreate = job -> { throw error; };
+
+        var thrown = assertThrows(PreparedUploadException.class, () -> service.upload(owner, MediaUsage.PET_PROFILE,
+                "a.png", "image/png", new ByteArrayInputStream(PNG)));
+        assertEquals(code, thrown.getErrorCode());
+        assertEquals(jobs.attemptedId, thrown.getJobId());
+        assertSame(error, thrown.getCause());
+        assertSame(rollback, error.getCause());
+        assertSame(insertCause, rollback.getApplicationException().getCause());
+        assertSame(rollbackCause, rollback.getCause());
+        assertTrue(jobs.created.isEmpty());
         assertEquals(0, puts);
         assertFalse(Files.exists(temporary));
     }
