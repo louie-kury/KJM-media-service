@@ -66,6 +66,7 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -80,6 +81,60 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class UploadJobMySqlIntegrationTest {
     private static final String COMPLETION_MIGRATION = "V4__complete_upload_job.sql";
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 1, 2};
+
+    @Test
+    @DisplayName("대소문자를 구분하지 않는 MySQL에서도 대문자 작업 상태만 저장한다")
+    void acceptsOnlyCanonicalStatusValues() throws Exception {
+        String url = required("MEDIA_TEST_JDBC_URL");
+        String user = required("MEDIA_TEST_DB_USER");
+        String password = required("MEDIA_TEST_DB_PASSWORD");
+        var server = new TestDataSource(url, user, password, null);
+        String schema = "media_test_" + UUID.randomUUID().toString().replace("-", "");
+        try (var connection = server.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("CREATE DATABASE `" + schema + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
+        }
+        try {
+            var isolated = new TestDataSource(url, user, password, schema);
+            applyMigrations(
+                isolated,
+                "V1__create_upload_job.sql",
+                "V2__add_upload_job_metadata.sql",
+                "V3__index_upload_job_candidates.sql",
+                COMPLETION_MIGRATION
+            );
+            try (var connection = isolated.getConnection()) {
+                assertEquals(1, insertUploadJobWithStatus(connection, "PREPARED"));
+                assertEquals(1, insertUploadJobWithStatus(connection, "COMPLETED"));
+                assertAll(
+                    () -> assertStatusRejected(connection, "prepared"),
+                    () -> assertStatusRejected(connection, "completed")
+                );
+            }
+        } finally {
+            try (var connection = server.getConnection(); var statement = connection.createStatement()) {
+                statement.execute("DROP DATABASE `" + schema + "`");
+            }
+        }
+    }
+
+    private static void assertStatusRejected(Connection connection, String status) {
+        var error = assertThrows(SQLException.class, () -> insertUploadJobWithStatus(connection, status), status);
+        assertEquals(3819, error.getErrorCode());
+        assertTrue(error.getMessage().contains("chk_upload_job_status"));
+    }
+
+    private static int insertUploadJobWithStatus(Connection connection, String status) throws SQLException {
+        try (var statement = connection.prepareStatement("""
+                INSERT INTO upload_job (job_uuid, object_key, uploader_uuid, media_usage, status,
+                                        created_at, updated_at, file_name, content_type, file_size, checksum_sha256)
+                VALUES (UUID_TO_BIN(UUID()), ?, UUID_TO_BIN(UUID()), 'PET_PROFILE', ?,
+                        UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 'test.png', 'image/png', 11, UNHEX(REPEAT('00', 32)))
+                """)) {
+            statement.setString(1, status);
+            statement.setString(2, status);
+            return statement.executeUpdate();
+        }
+    }
 
     @Test
     @DisplayName("기존 행을 마이그레이션하면 메타데이터와 조회 순서를 보존하고 동시 생성 시 중복을 거부한다")

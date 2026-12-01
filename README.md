@@ -125,9 +125,22 @@ S3Mock과 로컬 통신 검사는 실제 AWS의 동작을 보증하지 않습니
 source src/main/resources/db/migration/V1__create_upload_job.sql;
 source src/main/resources/db/migration/V2__add_upload_job_metadata.sql;
 source src/main/resources/db/migration/V3__index_upload_job_candidates.sql;
+```
+
+V4 적용 직전에 구버전 인스턴스를 모두 중지하고, 기존 작업 상태가 정확히 `PREPARED`인지 조회합니다.
+
+```sql
+SELECT COUNT(*) AS unexpected_status_rows
+FROM upload_job
+WHERE CAST(status AS BINARY) <> 'PREPARED';
+```
+
+결과가 0일 때만 V4를 적용합니다. 비표준 상태가 있으면 적용을 멈추고 해당 행과 발생 원인을 확인한 뒤 정비 방법을 결정합니다.
+
+```sql
 source src/main/resources/db/migration/V4__complete_upload_job.sql;
 ```
 
-V4를 적용할 때는 구버전 인스턴스를 모두 중지하고 마이그레이션한 뒤 신버전을 시작합니다. 첫 `COMPLETED` 행이 생긴 뒤에는 구버전이 그 상태를 읽을 수 없습니다. 완료 쓰기를 중단해야 할 경우에는 두 상태를 읽을 수 있는 버전을 유지합니다.
+V4 적용이 끝나면 신버전을 시작합니다. 첫 `COMPLETED` 행이 생긴 뒤에는 구버전이 그 상태를 읽을 수 없습니다. 완료 쓰기를 중단해야 할 경우에는 두 상태를 읽을 수 있는 버전을 유지합니다.
 
 V1에서 생성한 행은 파일명·MIME·크기가 모두 NULL입니다. V4 이전 행의 SHA-256도 NULL입니다. 시간은 UTC 기준이며 마이크로초 정밀도를 사용합니다.
