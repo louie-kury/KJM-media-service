@@ -42,6 +42,11 @@ import com.tngtech.archunit.core.domain.JavaModifier;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchRule;
+import java.lang.reflect.GenericArrayType;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
+import java.lang.reflect.WildcardType;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.util.Arrays;
@@ -49,7 +54,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -237,6 +241,44 @@ class ArchitectureConventionTest {
     }
 
     @Test
+    @DisplayName("상속한 공개 포트의 매개변수화된 교차 상한은 선언 순서와 관계없이 공개한다")
+    void resolvesParameterizedIntersectionBoundsInEitherOrder() {
+        var examples = new ClassFileImporter().importClasses(UploadJob.class, CatalogQuery.class,
+                CatalogQuery.KeyQuery.class, CatalogQuery.ReversedKeyQuery.class,
+                GenericContractExamples.KeyLookup.class, GenericContractExamples.ReversedKeyLookup.class,
+                GenericContractExamples.Named.class, GenericContractExamples.Keyed.class,
+                GenericContractExamples.MediaKey.class, GenericContractExamples.ReversedMediaKey.class,
+                GenericContractConsumers.ParameterizedBoundConsumer.class,
+                GenericContractConsumers.ReversedBoundConsumer.class);
+        assertNoViolations(crossModuleInternalViolations(examples));
+    }
+
+    @Test
+    @DisplayName("상속한 공개 포트의 와일드카드 입력에 포함된 교차 상한의 타입 인자를 공개한다")
+    void resolvesParameterizedBoundsInWildcardParameters() {
+        var examples = new ClassFileImporter().importClasses(UploadJob.class, CatalogQuery.class,
+                CatalogQuery.KeyInputQuery.class, GenericContractExamples.KeyInput.class,
+                GenericContractExamples.Named.class, GenericContractExamples.Keyed.class,
+                GenericContractExamples.InputMediaKey.class, GenericContractConsumers.WildcardParameterConsumer.class);
+        assertNoViolations(crossModuleInternalViolations(examples));
+    }
+
+    @Test
+    @DisplayName("이름이 같은 메서드 타입 변수는 상속 포트의 미사용 타입 인자를 공개하지 않는다")
+    void keepsShadowedTypeArgumentsInternal() {
+        var examples = new ClassFileImporter().importClasses(UploadJob.class, CatalogQuery.class,
+                CatalogQuery.ShadowedQuery.class, GenericContractExamples.ShadowedLookup.class,
+                GenericContractExamples.Named.class, GenericContractExamples.Keyed.class,
+                GenericContractExamples.UnusedBoundArgument.class, GenericContractConsumers.ShadowedPublicConsumer.class,
+                GenericContractConsumers.ShadowedTypeConsumer.class);
+        var violations = crossModuleInternalViolations(examples);
+        assertDependency(violations, GenericContractConsumers.ShadowedTypeConsumer.class,
+                GenericContractExamples.UnusedBoundArgument.class);
+        assertFalse(violations.stream().anyMatch(dependency -> dependency.getOriginClass()
+                .isEquivalentTo(GenericContractConsumers.ShadowedPublicConsumer.class)), violations::toString);
+    }
+
+    @Test
     @DisplayName("JDK HTTP 기술 의존은 도메인·애플리케이션에서 탐지하고 출력 어댑터에서는 허용한다")
     void restrictsJdkHttpClientToOutboundAdapter() {
         var examples = new ClassFileImporter().importClasses(DomainTechnicalDependencies.class,
@@ -344,27 +386,52 @@ class ArchitectureConventionTest {
                 .filter(method -> method.getModifiers().contains(JavaModifier.PUBLIC)
                         && !method.getModifiers().contains(JavaModifier.STATIC))
                 .flatMap(method -> {
-                    // ArchUnit retains declared intersection bounds that ResolvableType resolves to one class.
                     var declared = Stream.concat(Stream.of(method.getReturnType()), method.getParameterTypes().stream())
                             .flatMap(type -> type.getAllInvolvedRawTypes().stream()).map(JavaClass::getName);
                     var reflected = method.reflect();
-                    var resolved = Stream.concat(Stream.of(ResolvableType.forMethodReturnType(reflected, context)),
-                                    IntStream.range(0, reflected.getParameterCount()).mapToObj(index ->
-                                            ResolvableType.forMethodParameter(reflected, index, context)))
-                            .flatMap(type -> resolvedTypes(type, new HashSet<>())).map(Class::getName);
+                    var resolved = Stream.concat(Stream.of(reflected.getGenericReturnType()),
+                                    Arrays.stream(reflected.getGenericParameterTypes()))
+                            .flatMap(type -> resolvedTypes(type, context, new HashSet<>())).map(Class::getName);
                     return Stream.concat(declared, resolved);
                 });
     }
 
-    private static Stream<Class<?>> resolvedTypes(ResolvableType type, Set<ResolvableType> visited) {
-        if (type == ResolvableType.NONE || !visited.add(type)) {
+    private static Stream<Class<?>> resolvedTypes(Type type, Class<?> port, Set<Type> visited) {
+        if (!visited.add(type)) {
             return Stream.empty();
         }
-        if (type.isArray()) {
-            return resolvedTypes(type.getComponentType(), visited);
+        if (type instanceof Class<?> raw) {
+            return raw.isArray() ? resolvedTypes(raw.getComponentType(), port, visited) : Stream.of(raw);
         }
-        return Stream.concat(Stream.ofNullable(type.resolve()),
-                Arrays.stream(type.getGenerics()).flatMap(argument -> resolvedTypes(argument, visited)));
+        return signatureTypeParts(type, port).flatMap(part -> resolvedTypes(part, port, visited));
+    }
+
+    private static Stream<Type> signatureTypeParts(Type type, Class<?> port) {
+        if (type instanceof ParameterizedType parameterized) {
+            return Stream.concat(Stream.of(parameterized.getRawType()),
+                    Arrays.stream(parameterized.getActualTypeArguments()));
+        }
+        if (type instanceof TypeVariable<?> variable) {
+            return Stream.concat(Stream.ofNullable(inheritedTypeArgument(variable, port)),
+                    Arrays.stream(variable.getBounds()));
+        }
+        if (type instanceof WildcardType wildcard) {
+            return Stream.concat(Arrays.stream(wildcard.getUpperBounds()), Arrays.stream(wildcard.getLowerBounds()));
+        }
+        if (type instanceof GenericArrayType array) {
+            return Stream.of(array.getGenericComponentType());
+        }
+        return Stream.empty();
+    }
+
+    private static Type inheritedTypeArgument(TypeVariable<?> variable, Class<?> port) {
+        // A method variable can shadow a class variable with the same name.
+        if (!(variable.getGenericDeclaration() instanceof Class<?> declaration)) {
+            return null;
+        }
+        int index = Arrays.asList(declaration.getTypeParameters()).indexOf(variable);
+        var actual = ResolvableType.forClass(port).as(declaration).getGeneric(index);
+        return actual == ResolvableType.NONE ? null : actual.getType();
     }
 
     private static boolean isPublicInputPort(JavaClass type) {
