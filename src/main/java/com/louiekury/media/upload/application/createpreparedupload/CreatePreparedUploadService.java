@@ -10,6 +10,7 @@ import com.louiekury.media.upload.application.UploadJobValidator;
 import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJobUseCase;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobCommand;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
+import com.louiekury.media.upload.application.port.out.UploadRequestPort;
 import com.louiekury.media.upload.domain.UploadJob;
 import java.time.Clock;
 import java.time.Instant;
@@ -24,6 +25,7 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
     private final CreateMediaStorageUseCase storage;
     private final CreateUploadJobUseCase jobs;
     private final CompleteUploadJobUseCase completion;
+    private final UploadRequestPort requests;
     private final String keyPrefix;
     private final Clock clock;
 
@@ -34,10 +36,22 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
         String keyPrefix,
         Clock clock
     ) {
+        this(storage, jobs, completion, keyPrefix, clock, null);
+    }
+
+    public CreatePreparedUploadService(
+        CreateMediaStorageUseCase storage,
+        CreateUploadJobUseCase jobs,
+        CompleteUploadJobUseCase completion,
+        String keyPrefix,
+        Clock clock,
+        UploadRequestPort requests
+    ) {
         this.storage = Objects.requireNonNull(storage);
         this.jobs = Objects.requireNonNull(jobs);
         this.completion = Objects.requireNonNull(completion);
         this.clock = Objects.requireNonNull(clock);
+        this.requests = requests;
         this.keyPrefix = keyPrefix.isEmpty() ? "" : keyPrefix.replaceFirst("/+\\z", "") + "/";
         try {
             UploadJobValidator.validateObjectKey(this.keyPrefix + "00000000-0000-0000-0000-000000000000");
@@ -56,6 +70,9 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
         }
         if (command.getFileName() != null && !command.getFileName().isBlank()) {
             UploadJobValidator.validateFileName(command.getFileName());
+        }
+        if (command.getIdempotencyKey() != null && requests == null) {
+            throw new IllegalStateException("Upload requests are not configured");
         }
         String key = keyPrefix + UUID.randomUUID();
         var attempt = new PreparationAttempt();
@@ -81,7 +98,10 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
                             command.getFileName(),
                             contentType,
                             validated.getSizeBytes(),
-                            validated.getChecksumSha256()
+                            validated.getChecksumSha256(),
+                            UploadJob.PREPARED,
+                            command.getIdempotencyKey(),
+                            false
                         )
                     );
             });
@@ -93,8 +113,23 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
             if (attempt.job == null) {
                 throw failure;
             }
-            throw new PreparedUploadException(attempt.job.getJobId(), failure);
+            throw prepareFailure(attempt.job, failure);
         }
+    }
+
+    private PreparedUploadException prepareFailure(UploadJob proposed, RuntimeException failure) {
+        if (proposed.getIdempotencyKey() == null || !(failure instanceof BusinessException business)
+            || (business.getErrorCode() != ErrorCode.UPLOAD_REQUEST_KEY_EXISTS
+                && business.getErrorCode() != ErrorCode.UPLOAD_JOB_COMMIT_OUTCOME_UNKNOWN)) {
+            return new PreparedUploadException(proposed.getJobId(), failure);
+        }
+        UploadJob existing = requests
+            .findUploadJobByRequest(proposed.getUploaderId(), proposed.getIdempotencyKey())
+            .orElseThrow(() -> new BusinessException(ErrorCode.STORAGE_UNAVAILABLE, failure));
+        if (!proposed.hasSameContent(existing)) {
+            throw new BusinessException(ErrorCode.IDEMPOTENCY_CONFLICT);
+        }
+        return new PreparedUploadException(existing.getJobId(), failure);
     }
 
     private final class PreparationAttempt {
@@ -116,7 +151,8 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
                             prepared.getFileName(),
                             prepared.getContentType(),
                             prepared.getFileSizeBytes(),
-                            prepared.getChecksumSha256()
+                            prepared.getChecksumSha256(),
+                            prepared.getIdempotencyKey()
                         )
                 );
         }

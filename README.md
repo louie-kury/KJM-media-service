@@ -1,19 +1,50 @@
 # KJM-media-service
 
-미디어 파일을 검사하고 MySQL 준비 기록, S3 저장, MySQL 완료 기록 순서로 처리하는 내부 서비스입니다. 저장된 객체는 키로 읽거나 관찰할 수 있으며, 저장 결과를 모르는 작업은 UUID로 복구할 수 있습니다.
+미디어 파일을 검사하고 MySQL 준비 기록, S3 저장, MySQL 완료 기록 순서로 처리합니다. 인증된 업로드에는 공개 미디어 ID를 반환합니다. 저장된 객체는 내부에서 읽거나 관찰할 수 있으며, 저장 결과를 모르는 작업은 UUID로 복구할 수 있습니다.
 
 Java 17, Spring Boot 4.1.2와 Gradle wrapper 9.9.2를 사용합니다. 최초 실행 시 Gradle 배포본과 의존성을 다운로드해야 할 수 있습니다.
 
 로컬에서는 `.env.example`을 참고해 `.env`를 작성하고 IDE 실행 설정 등으로 환경 변수를 주입합니다.
 
 - `MYSQL_URL`, `MYSQL_USERNAME`, `MYSQL_PASSWORD`는 미디어 MySQL 연결 정보입니다.
+- `MEDIA_PORT`는 HTTP 포트이며 기본값은 `8082`입니다.
+- `MEDIA_INTERNAL_TOKEN_SECRET`에는 Gateway와 미디어가 공유하는 내부 서명용 32바이트 비밀을 표준 Base64로 인코딩해 주입합니다. 실제 값은 비밀 저장소에서 주입합니다. 비워 두면 업로드 인증이 거부되고, 잘못된 형식이나 길이의 값은 서버 시작 시 거부됩니다.
 - Hikari는 새 연결마다 `SET SESSION lc_messages = 'en_US'`를 실행합니다. MySQL 오류 1062의 진단에서 위반한 제약 이름을 식별하기 위한 세션 설정입니다.
 - `AWS_S3_BUCKET`은 미디어 버킷 이름이고 `AWS_REGION`은 버킷 리전입니다. 지정된 객체 경로가 있으면 `AWS_S3_PREFIX`에 입력합니다.
 - 기존 실행 설정의 `MEDIA_S3_BUCKET`은 Spring에서 버킷 설정을 직접 덮어쓰므로 `AWS_S3_BUCKET`으로 이름을 바꾸고 이전 변수를 제거합니다.
 - AWS 자격 증명은 AWS SDK의 기본 자격 증명 공급 체인을 통해 제공합니다.
 - 로컬 SSO를 사용하면 `AWS_PROFILE`에 설정한 프로필 이름으로 `aws sso login --profile <프로필명>`을 실행합니다.
 
-DB에 아래 마이그레이션을 적용한 후 `.\gradlew.bat bootRun`으로 실행합니다. 현재 HTTP 진입점이 없어 컨텍스트 시작 후 프로세스가 종료됩니다.
+DB에 아래 마이그레이션을 적용한 후 `.\gradlew.bat bootRun`으로 실행합니다.
+
+## 인증 업로드
+
+Gateway는 `POST /media-service/api/media`를 미디어의 `POST /api/media`로 전달합니다. 업로드 요청은 multipart의 `file` 파일 하나와 `usage` 텍스트 하나, 필수 `Idempotency-Key` 헤더를 보냅니다. 사용처는 `MEMBER_PROFILE`, `PET_PROFILE`, `POST_ATTACHMENT`, `HEALTH_ATTACHMENT`, `CONSULTATION_ATTACHMENT` 중 하나입니다. MP4는 `POST_ATTACHMENT`에서만 허용됩니다. HTTP에서 파일은 최대 100,000,000바이트, multipart 전체 요청은 최대 101,000,000바이트이며 형식별 파일 크기 검사를 추가로 거칩니다.
+
+Gateway가 전달한 `X-Account-Id`와 `X-Internal-Token`은 각각 하나여야 합니다. 미디어는 내부 JWT의 HS256 서명, 발급자 `gateway`, 대상 `media-service`, 발급과 만료 시각을 확인합니다. 토큰 수명은 최대 60초이며 토큰의 `sub`와 `accountId`가 헤더의 같은 UUID와 일치해야 합니다. 업로더는 이렇게 검증한 계정에서 정합니다.
+
+파일 저장과 공개 행 저장이 확인되면 `201 Created`를 반환합니다. `Location`은 `/media-service/api/media/{mediaId}`이고 `data`에는 공개 `mediaId`, 파일명, MIME, 크기, `fileUrl`, 용도, `READY` 상태, 생성 시각이 들어갑니다. 상세·파일 조회와 미연결 파일 포기 API는 후속 작업입니다.
+
+요청 키는 업로더별로 비교합니다. 영문 대·소문자, 숫자, 점, 밑줄, 하이픈으로 1~128자까지 허용하고 대·소문자를 구분합니다. 동일 키에 용도와 검증된 파일 정보가 같으면 기존 작업을 조회하거나 복구해 같은 공개 ID를 반환합니다. 같은 키의 재요청이 새 S3 PUT을 시작하는 횟수는 0회입니다. 키는 업로드 기록과 함께 보관합니다.
+
+| 응답 | 의미 |
+| --- | --- |
+| `400 INVALID_UPLOAD_INPUT`, `400 INVALID_MEDIA_TYPE` | 요청 입력이나 파일 형식이 올바르지 않습니다. |
+| `401 UNAUTHORIZED` | 검증 가능한 내부 토큰과 일치하는 계정 헤더가 필요합니다. |
+| `409 IDEMPOTENCY_CONFLICT` | 같은 업로더의 요청 키가 다른 입력에 이미 사용됐습니다. |
+| `413 FILE_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE` | 요청 또는 파일의 크기 제한을 초과했거나 지원하지 않는 미디어 형식입니다. |
+| `503 STORAGE_UNAVAILABLE` | 저장 결과를 확인할 수 없습니다. 같은 키로 기존 작업을 다시 확인할 수 있습니다. |
+| `503 STORAGE_REJECTED` | 저장소의 PUT 거절이 확인됐습니다. 같은 키는 저장을 다시 시도하지 않습니다. |
+
+### 개발용 Swagger UI 및 Gateway 검증
+
+`SPRING_PROFILES_ACTIVE=dev`로 실행하면 미디어 서버의 `/swagger-ui/index.html`과 `/v3/api-docs`를 열 수 있습니다. `MEDIA_GATEWAY_BASE_URL`에는 Gateway 주소를 지정합니다. 기본값은 `http://localhost:8080`이며 OpenAPI가 `/media-service` 접두사를 붙입니다. 미디어에 직접 연 UI에서 Gateway로 요청하려면 개발 환경의 교차 출처 허용 설정이 필요합니다. Gateway에서 Swagger UI를 집약하면 같은 출처로 요청할 수 있습니다.
+
+현재 Gateway `main`은 외부 토큰을 공유 HMAC 키로 검증하지만 Auth `dev`는 RS256/JWKS 계약을 사용합니다. 현재 Gateway의 내부 토큰에는 미디어가 요구하는 발급자와 대상이 없고, 기본 미디어 라우트는 비활성 상태입니다. 미디어에는 Eureka 클라이언트 구성이 아직 없습니다. 실제 연동에서는 다음 조건을 순서대로 확인합니다.
+
+1. 테스트 계정으로 Auth에 로그인해 외부 토큰을 받습니다. Gateway가 합의된 RS256 서명과 발급자·대상·만료를 검증하고, 클라이언트가 제공한 내부 헤더를 교체하도록 연결합니다.
+2. Gateway와 미디어에 같은 내부 서명용 키를 주입하고 계정과 발급자·대상이 들어간 내부 토큰을 전달합니다. 미디어 라우트를 열고 `/media-service` 접두사를 제거합니다. 로컬에서는 Gateway가 접근할 수 있는 미디어 HTTP 주소를 지정할 수 있습니다. `lb://media-service`를 사용하려면 미디어의 Eureka 등록을 먼저 구성·확인합니다.
+3. Gateway의 `POST /media-service/api/media`에 로그인 Bearer 토큰, 파일, 용도, 요청 키를 보내 `201 READY`와 업로더를 확인합니다. 같은 요청을 다시 보내 공개 ID가 같고 S3 객체가 하나인지 확인합니다.
 
 Windows에서 테스트:
 
@@ -73,7 +104,7 @@ try {
 }
 ```
 
-`mysqlTest`는 Spring Boot 4 애플리케이션과 격리 MySQL을 사용합니다. V1 행을 만든 뒤 V2~V4를 적용해 기존 행과 조회 순서가 보존되는지 확인합니다. 실제 MySQL과 S3 출력 포트 대역을 연결해 DB 커밋 순서, 완료 갱신 경쟁, 완료 커밋 롤백과 응답 유실을 검사합니다. 결과는 `build/reports/tests/mysqlTest/index.html`에서 확인합니다. 필수 환경 변수 누락이나 연결·권한 오류가 발생하면 테스트는 실패합니다.
+`mysqlTest`는 Spring Boot 4 애플리케이션과 격리 MySQL을 사용합니다. V1 행을 만든 뒤 V2~V5를 적용해 기존 행과 조회 순서가 보존되는지 확인합니다. 실제 MySQL과 S3 출력 포트 대역을 연결해 DB 커밋 순서, 완료 갱신 경쟁, 완료 커밋 롤백과 응답 유실을 검사합니다. 결과는 `build/reports/tests/mysqlTest/index.html`에서 확인합니다. 필수 환경 변수 누락이나 연결·권한 오류가 발생하면 테스트는 실패합니다.
 
 `MEDIA_TEST_S3_ENDPOINT`는 별도 프로세스로 띄운 테스트 전용 S3Mock의 `http://127.0.0.1:<포트>` 주소입니다. 조합 검사는 이 주소에 임시 버킷을 만들고 실제 격리 MySQL과 함께 업로드·복구를 실행합니다. 주소를 비워 두면 조합 검사만 건너뜁니다. `s3MockTest`는 자체 S3Mock을 실행합니다.
 
@@ -105,21 +136,20 @@ JPEG, PNG, WebP 및 게시글용 MP4의 기본 식별 정보와 실제 읽은 �
 | 결과 | 의미 |
 | --- | --- |
 | `COMPLETED` | 새로 완료했거나 동일 작업의 기존 완료 기록을 읽었습니다. `getCompletedAt()`으로 완료 시각을 확인합니다. |
+| `STORAGE_REJECTED` | 저장소의 PUT 거절이 확인된 작업입니다. 객체 관찰을 건너뜁니다. |
 | `JOB_NOT_FOUND`, `OBJECT_ABSENT` | 조회 시점에 작업 행이나 객체를 관찰하지 못했습니다. DB 커밋이나 PUT이 지연될 수 있으므로 같은 UUID를 다시 확인합니다. |
 | `MISSING_EXPECTED_METADATA`, `MISSING_OBJECT_METADATA`, `METADATA_MISMATCH` | 기존 행이나 S3 응답에 검증 정보가 없거나 일치하지 않아 완료를 보류합니다. |
 | `OBSERVATION_FAILED`, `COMPLETION_CONFLICT`, `COMPLETION_FAILED` | S3 조회 실패, 완료 조건 충돌, DB 완료 실패를 각각 나타냅니다. 예외가 있는 경우 `getFailure()`로 원인을 확인하고 같은 UUID로 재시도합니다. |
 
 `RecoverUploadJobUseCase.recoverPreparedUploadJobs(GetPreparedUploadJobsQuery)`는 기준 시각 이하의 `PREPARED` 기록을 수정 시각과 작업 UUID의 DB 바이트 순서로 한 페이지 처리합니다. 페이지 크기는 1~100입니다. 다음 페이지에는 같은 기준 시각과 결과의 `getNextCursor()`를 전달하고, 빈 페이지에서 순회를 마칩니다. 순회 중 새로 기록됐거나 변경됐거나 아직 보류인 작업은 다음 순회에서 다시 확인합니다.
 
-사용자용 `READY` 확정과 인증은 공개 업로드 연결에서 다룹니다. 설계 경로는 Gateway에서 `POST /media-service/api/media`, 컨트롤러에서 `POST /api/media`입니다. 자동 재검사와 장기 보류 대응은 만료 정리 단계에서 다룹니다.
+자동 재검사와 장기 보류 대응은 만료 정리 단계에서 다룹니다. S3Mock과 로컬 서비스 HTTP는 격리 환경의 검사 범위입니다. 실제 AWS 및 Auth·Gateway 경유 연동은 별도로 확인합니다.
 
-S3Mock과 로컬 통신 검사는 실제 AWS의 동작을 보증하지 않습니다. 실제 AWS, HTTP 서버 및 이들 사이의 복구는 아직 검증하지 않았습니다.
-
-내부 읽기 포트는 객체 키로 S3 파일을 스트림으로 반환합니다. 호출자는 읽기 완료·중단·실패 시 스트림을 닫아야 하며, 완료 전 닫으면 남은 다운로드를 중단합니다. 요청 중 객체 부재와 저장소 장애는 구분하고, 스트림을 받은 뒤 읽기 오류는 IOException으로 전달합니다. 조회 결과만으로 저장 완료나 삭제의 안전성을 판단하지 않습니다. 파일 제공에 필요한 권한 검사와 HTTP API는 아직 없습니다.
+내부 읽기 포트는 객체 키로 S3 파일을 스트림으로 반환합니다. 호출자는 읽기 완료·중단·실패 시 스트림을 닫아야 하며, 완료 전 닫으면 남은 다운로드를 중단합니다. 요청 중 객체 부재와 저장소 장애는 구분하고, 스트림을 받은 뒤 읽기 오류는 IOException으로 전달합니다. 조회 결과만으로 저장 완료나 삭제의 안전성을 판단하지 않습니다. 파일 제공에 필요한 권한 검사와 읽기 HTTP API는 후속 작업입니다.
 
 ## MySQL 마이그레이션
 
-마이그레이션은 수동입니다. 빈 DB에서는 V1 → V2 → V3 → V4 순서로 각각 한 번 적용하고 기존 DB에서는 아직 적용하지 않은 마이그레이션을 순서대로 적용합니다. 저장소 루트에서 MySQL 클라이언트를 실행하고 대상 DB를 선택한 뒤 필요한 줄을 입력합니다.
+마이그레이션은 수동입니다. 빈 DB에서는 V1 → V2 → V3 → V4 → V5 순서로 각각 한 번 적용하고 기존 DB에서는 아직 적용하지 않은 마이그레이션을 순서대로 적용합니다. 저장소 루트에서 MySQL 클라이언트를 실행하고 대상 DB를 선택한 뒤 필요한 줄을 입력합니다.
 
 ```sql
 source src/main/resources/db/migration/V1__create_upload_job.sql;
@@ -141,6 +171,12 @@ WHERE CAST(status AS BINARY) <> 'PREPARED';
 source src/main/resources/db/migration/V4__complete_upload_job.sql;
 ```
 
-V4 적용이 끝나면 신버전을 시작합니다. 첫 `COMPLETED` 행이 생긴 뒤에는 구버전이 그 상태를 읽을 수 없습니다. 완료 쓰기를 중단해야 할 경우에는 두 상태를 읽을 수 있는 버전을 유지합니다.
+V4까지 적용된 DB에는 V5를 적용합니다. V5는 요청 키와 저장 거절을 기록할 컬럼을 추가하고, 완료 작업에 연결된 공개 미디어 테이블을 만듭니다. V5 이전에 생성된 작업의 요청 키는 NULL입니다.
+
+```sql
+source src/main/resources/db/migration/V5__publish_media.sql;
+```
+
+V5 적용을 확인한 후 신버전을 시작합니다. 첫 `COMPLETED` 행이 생긴 뒤에는 V4 이전 버전이 그 상태를 읽을 수 없습니다. 완료 쓰기를 중단해야 할 경우에는 두 상태를 읽을 수 있는 버전을 유지합니다.
 
 V1에서 생성한 행은 파일명·MIME·크기가 모두 NULL입니다. V4 이전 행의 SHA-256도 NULL입니다. 시간은 UTC 기준이며 마이크로초 정밀도를 사용합니다.

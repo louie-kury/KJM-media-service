@@ -12,6 +12,7 @@ public class RecoverUploadJobResult {
     public enum Status {
         COMPLETED,
         JOB_NOT_FOUND,
+        STORAGE_REJECTED,
         OBJECT_ABSENT,
         MISSING_EXPECTED_METADATA,
         MISSING_OBJECT_METADATA,

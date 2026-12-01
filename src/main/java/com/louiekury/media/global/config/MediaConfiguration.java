@@ -6,15 +6,22 @@ import com.louiekury.media.storage.application.createmediastorage.CreateMediaSto
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
 import com.louiekury.media.storage.application.getmediaobjectmetadata.GetMediaObjectMetadataService;
 import com.louiekury.media.storage.application.getmediaobjectmetadata.GetMediaObjectMetadataUseCase;
+import com.louiekury.media.upload.adapter.out.persistence.PublishedMediaJpaRepository;
+import com.louiekury.media.upload.adapter.out.persistence.PublishedMediaPersistenceAdapter;
 import com.louiekury.media.upload.adapter.out.persistence.UploadJobJpaRepository;
 import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceAdapter;
 import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceMapper;
 import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJobService;
 import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJobUseCase;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
+import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadUseCase;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobService;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
+import com.louiekury.media.upload.application.port.out.PublishMediaPort;
+import com.louiekury.media.upload.application.port.out.UploadRequestPort;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobService;
+import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
+import com.louiekury.media.upload.application.uploadmedia.UploadMediaService;
 import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import java.time.Clock;
@@ -91,9 +98,10 @@ public class MediaConfiguration {
         CreateMediaStorageUseCase storage,
         CreateUploadJobUseCase jobs,
         CompleteUploadJobUseCase completion,
+        UploadRequestPort requests,
         @Value("${media.s3.prefix:}") String keyPrefix
     ) {
-        return new CreatePreparedUploadService(storage, jobs, completion, keyPrefix, Clock.systemUTC());
+        return new CreatePreparedUploadService(storage, jobs, completion, keyPrefix, Clock.systemUTC(), requests);
     }
 
     @Bean
@@ -103,5 +111,23 @@ public class MediaConfiguration {
         CompleteUploadJobUseCase completion
     ) {
         return new RecoverUploadJobService(jobs, metadata, completion);
+    }
+
+    @Bean
+    PublishedMediaPersistenceAdapter publishedMediaPersistenceAdapter(
+        PublishedMediaJpaRepository repository,
+        UploadJobPersistenceMapper mapper
+    ) {
+        return new PublishedMediaPersistenceAdapter(repository, mapper, Clock.systemUTC());
+    }
+
+    @Bean
+    UploadMediaService uploadMediaService(
+        CreatePreparedUploadUseCase preparedUpload,
+        RecoverUploadJobUseCase recovery,
+        UploadRequestPort requests,
+        PublishMediaPort media
+    ) {
+        return new UploadMediaService(preparedUpload, recovery, requests, media);
     }
 }

@@ -58,6 +58,9 @@ public class RecoverUploadJobService implements RecoverUploadJobUseCase {
         if (job.isCompleted()) {
             return RecoverUploadJobResult.completed(jobId, job.getUpdatedAt());
         }
+        if (job.isStorageRejected()) {
+            return RecoverUploadJobResult.pending(jobId, Status.STORAGE_REJECTED);
+        }
         if (job.getChecksumSha256() == null || job.getContentType() == null || job.getFileSizeBytes() == null) {
             return RecoverUploadJobResult.pending(jobId, Status.MISSING_EXPECTED_METADATA);
         }

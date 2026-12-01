@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -17,13 +18,17 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -108,6 +113,47 @@ class S3MediaObjectStorageWireIntegrationTest {
             assertNotNull(failure.getCause());
             assertEquals("unknown-key", failure.getKey());
             assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"RequestTimeout", "RequestTimeoutException"})
+    @DisplayName("S3가 HTTP 400으로 요청 타임아웃을 알리면 PUT 결과는 미확정이며 재전송하지 않는다")
+    void serviceTimeoutOnBadRequestKeepsOutcomeUnknown(String errorCode) throws Exception {
+        var requests = new AtomicInteger();
+        var method = new AtomicReference<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            requests.incrementAndGet();
+            method.set(exchange.getRequestMethod());
+            exchange.getRequestBody().readAllBytes();
+            byte[] response = ("<Error><Code>" + errorCode + "</Code><Message>Timed out</Message></Error>")
+                .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/xml");
+            exchange.sendResponseHeaders(400, response.length);
+            try (var body = exchange.getResponseBody()) {
+                body.write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try (var storage = storage(server)) {
+            Path file = directory.resolve("upload");
+            Files.write(file, new byte[]{1, 2, 3});
+            var failure = assertThrows(
+                StorageException.class,
+                () -> storage.createMediaObject("timeout-key", file, MediaType.PNG, 3)
+            );
+            assertEquals(1, requests.get());
+            assertEquals("PUT", method.get());
+            var sdkFailure = assertInstanceOf(S3Exception.class, failure.getCause());
+            assertEquals(400, sdkFailure.statusCode());
+            assertEquals(errorCode, sdkFailure.awsErrorDetails().errorCode());
+            assertEquals(StorageFailure.STORAGE_OUTCOME_UNKNOWN, failure.getFailure());
+            assertEquals(ErrorCode.STORAGE_OUTCOME_UNKNOWN, failure.getErrorCode());
         } finally {
             server.stop(0);
         }

@@ -15,6 +15,7 @@ import java.util.UUID;
 public class UploadJobPersistenceMapper {
     public UploadJobJpaEntity toEntity(UploadJob job) {
         String checksum = job.getChecksumSha256();
+        String idempotencyKey = job.getIdempotencyKey();
         return new UploadJobJpaEntity(
             toBytes(job.getJobId()),
             job.getObjectKey().getBytes(StandardCharsets.UTF_8),
@@ -26,7 +27,9 @@ public class UploadJobPersistenceMapper {
             job.getFileName(),
             job.getContentType(),
             job.getFileSizeBytes(),
-            checksum == null ? null : Base64.getDecoder().decode(checksum)
+            checksum == null ? null : Base64.getDecoder().decode(checksum),
+            idempotencyKey == null ? null : idempotencyKey.getBytes(StandardCharsets.US_ASCII),
+            job.isStorageRejected()
         );
     }
 
@@ -35,6 +38,7 @@ public class UploadJobPersistenceMapper {
             throw new IllegalStateException("Unexpected upload job status");
         }
         byte[] checksum = entity.getChecksumSha256();
+        byte[] idempotencyKey = entity.getIdempotencyKey();
         UploadJob job = new UploadJob(
             toUuid(entity.getId()),
             decodeObjectKey(entity.getObjectKey()),
@@ -46,7 +50,9 @@ public class UploadJobPersistenceMapper {
             entity.getContentType(),
             entity.getFileSizeBytes(),
             checksum == null ? null : Base64.getEncoder().encodeToString(checksum),
-            entity.getStatus()
+            entity.getStatus(),
+            idempotencyKey == null ? null : new String(idempotencyKey, StandardCharsets.US_ASCII),
+            entity.isStorageRejected()
         );
         try {
             UploadJobValidator.validate(job);

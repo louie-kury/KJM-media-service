@@ -8,8 +8,11 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Base64;
+import java.util.regex.Pattern;
 
 public final class UploadJobValidator {
+    private static final Pattern IDEMPOTENCY_KEY_PATTERN = Pattern.compile("[A-Za-z0-9._-]{1,128}");
+
     private UploadJobValidator() {
     }
 
@@ -31,7 +34,14 @@ public final class UploadJobValidator {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "invalid upload job status");
         }
         String checksum = job.getChecksumSha256();
-        if (job.isCompleted() || checksum != null) {
+        String idempotencyKey = job.getIdempotencyKey();
+        if (idempotencyKey != null) {
+            validateIdempotencyKey(idempotencyKey);
+        }
+        if (job.isStorageRejected() && (idempotencyKey == null || job.isCompleted())) {
+            throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "invalid upload storage rejection");
+        }
+        if (job.isCompleted() || checksum != null || idempotencyKey != null) {
             validateChecksum(checksum);
             requireInput(job.getFileName(), "fileName");
         }
@@ -41,6 +51,12 @@ public final class UploadJobValidator {
                 || job.getFileSizeBytes() == null || job.getFileSizeBytes() <= 0) {
                 throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "invalid upload file metadata");
             }
+        }
+    }
+
+    public static void validateIdempotencyKey(String value) {
+        if (value == null || !IDEMPOTENCY_KEY_PATTERN.matcher(value).matches()) {
+            throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "invalid Idempotency-Key");
         }
     }
 

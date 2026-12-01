@@ -4,6 +4,7 @@ import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Consumer;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.domain.Pageable;
@@ -25,6 +26,23 @@ public interface UploadJobJpaRepository extends JpaRepository<UploadJobJpaEntity
             throw failure;
         }
     }
+
+    @Modifying
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Query(value = """
+            INSERT INTO upload_job (
+                job_uuid, object_key, uploader_uuid, media_usage, status, created_at, updated_at,
+                file_name, content_type, file_size, checksum_sha256, idempotency_key
+            )
+            VALUES (
+                :#{#entity.id}, :#{#entity.objectKey}, :#{#entity.uploaderId}, :#{#entity.usage},
+                'PREPARED', :#{#entity.createdAt}, :#{#entity.updatedAt}, :#{#entity.fileName},
+                :#{#entity.contentType}, :#{#entity.fileSizeBytes}, :#{#entity.checksumSha256},
+                :#{#entity.idempotencyKey}
+            )
+            ON DUPLICATE KEY UPDATE job_uuid = upload_job.job_uuid
+            """, nativeQuery = true)
+    void reserveRequest(@Param("entity") UploadJobJpaEntity entity);
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     default int complete(
@@ -51,20 +69,32 @@ public interface UploadJobJpaRepository extends JpaRepository<UploadJobJpaEntity
               AND CAST(file_name AS BINARY) = CAST(:#{#expected.fileName} AS BINARY)
               AND CAST(content_type AS BINARY) = CAST(:#{#expected.contentType} AS BINARY)
               AND file_size = :#{#expected.fileSizeBytes} AND checksum_sha256 = :#{#expected.checksumSha256}
+              AND (idempotency_key <=> :#{#expected.idempotencyKey}) AND storage_rejected = FALSE
             """, nativeQuery = true)
     int updateCompletion(
         @Param("expected") UploadJobJpaEntity expected,
         @Param("completedAt") LocalDateTime completedAt
     );
 
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
+    Optional<UploadJobJpaEntity> findByUploaderIdAndIdempotencyKey(byte[] uploaderId, byte[] idempotencyKey);
+
+    @Modifying
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     @Query(value = """
-            SELECT * FROM upload_job WHERE status = 'PREPARED' AND updated_at <= :cutoff
+            UPDATE upload_job SET storage_rejected = TRUE
+            WHERE job_uuid = :jobId AND CAST(status AS BINARY) = 'PREPARED' AND idempotency_key IS NOT NULL
+            """, nativeQuery = true)
+    int markStorageRejected(@Param("jobId") byte[] jobId);
+
+    @Query(value = """
+            SELECT * FROM upload_job WHERE status = 'PREPARED' AND storage_rejected = FALSE AND updated_at <= :cutoff
             ORDER BY updated_at, job_uuid
             """, nativeQuery = true)
     List<UploadJobJpaEntity> getPreparedBefore(@Param("cutoff") LocalDateTime cutoff, Pageable pageable);
 
     @Query(value = """
-            SELECT * FROM upload_job WHERE status = 'PREPARED' AND updated_at <= :cutoff
+            SELECT * FROM upload_job WHERE status = 'PREPARED' AND storage_rejected = FALSE AND updated_at <= :cutoff
               AND (updated_at > :cursorTime OR (updated_at = :cursorTime AND job_uuid > :cursorId))
             ORDER BY updated_at, job_uuid
             """, nativeQuery = true)

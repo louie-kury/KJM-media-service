@@ -17,6 +17,7 @@ public class CreatePreparedUploadCommand {
     private final String fileName;
     private final String contentType;
     private final InputStream input;
+    private final String idempotencyKey;
 
     public static CreatePreparedUploadCommand of(
         UUID uploaderId,
@@ -25,12 +26,24 @@ public class CreatePreparedUploadCommand {
         String contentType,
         InputStream input
     ) {
+        return of(uploaderId, usage, fileName, contentType, input, null);
+    }
+
+    public static CreatePreparedUploadCommand of(
+        UUID uploaderId,
+        MediaUsage usage,
+        String fileName,
+        String contentType,
+        InputStream input,
+        String idempotencyKey
+    ) {
         return builder()
             .uploaderId(uploaderId)
             .usage(usage)
             .fileName(fileName)
             .contentType(contentType)
             .input(input)
+            .idempotencyKey(idempotencyKey)
             .build();
     }
 }
