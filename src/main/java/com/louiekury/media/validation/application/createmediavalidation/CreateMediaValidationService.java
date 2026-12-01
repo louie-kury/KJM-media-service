@@ -2,30 +2,30 @@ package com.louiekury.media.validation.application.createmediavalidation;
 
 import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.shared.MediaUsage;
-import com.louiekury.media.validation.application.model.ValidatedMedia;
 import com.louiekury.media.validation.application.port.out.GetMediaContentTypePort;
 import com.louiekury.media.validation.application.service.MediaValidationException;
 import com.louiekury.media.validation.domain.ValidationFailure;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.Objects;
+import java.util.Optional;
+import lombok.NonNull;
+import lombok.RequiredArgsConstructor;
 
 /** 성공 전 출력은 임시 데이터이며 호출자가 실패 시 폐기하고 스트림을 닫습니다. */
+@RequiredArgsConstructor
 public class CreateMediaValidationService implements CreateMediaValidationUseCase {
+    @NonNull
     private final GetMediaContentTypePort detector;
 
-    public CreateMediaValidationService(GetMediaContentTypePort detector) {
-        this.detector = Objects.requireNonNull(detector);
-    }
-
-    public ValidatedMedia createMediaValidation(MediaUsage usage, String filename, String contentType,
-                                   InputStream input, OutputStream stagedOutput) {
+    @Override
+    public CreateMediaValidationResult createMediaValidation(CreateMediaValidationCommand command) {
+        MediaUsage usage = command.getUsage();
         if (usage == null) {
             throw new MediaValidationException(ValidationFailure.UNSUPPORTED_USAGE);
         }
-        MediaType filenameType = MediaType.fromFilename(filename);
-        MediaType declaredType = MediaType.fromContentType(contentType);
+        MediaType filenameType = MediaType.fromFilename(command.getFileName());
+        MediaType declaredType = MediaType.fromContentType(command.getContentType());
         if (filenameType == null || declaredType == null) {
             throw new MediaValidationException(ValidationFailure.UNSUPPORTED_TYPE);
         }
@@ -35,9 +35,11 @@ public class CreateMediaValidationService implements CreateMediaValidationUseCas
         if (!usage.allows(filenameType)) {
             throw new MediaValidationException(ValidationFailure.UNSUPPORTED_TYPE);
         }
+        InputStream input = command.getInput();
         if (input == null) {
             throw new MediaValidationException(ValidationFailure.READ_ERROR);
         }
+        OutputStream stagedOutput = command.getStagedOutput();
         if (stagedOutput == null) {
             throw new MediaValidationException(ValidationFailure.WRITE_ERROR);
         }
@@ -56,12 +58,12 @@ public class CreateMediaValidationService implements CreateMediaValidationUseCas
         if (length == 0) {
             throw new MediaValidationException(ValidationFailure.EMPTY_FILE);
         }
-        MediaType actualType = detector.getMediaContentType(prefix, length);
-        if (actualType != null && actualType != filenameType) {
+        Optional<MediaType> actualType = detector.getMediaContentType(prefix, length);
+        if (actualType.isPresent() && actualType.get() != filenameType) {
             throw new MediaValidationException(ValidationFailure.TYPE_MISMATCH);
         }
         GetMediaContentTypePort.Mp4Scanner mp4 = filenameType == MediaType.MP4 ? detector.createMp4Scanner() : null;
-        if (mp4 == null && actualType == null) {
+        if (mp4 == null && actualType.isEmpty()) {
             throw new MediaValidationException(ValidationFailure.UNKNOWN_CONTENT);
         }
         if (mp4 != null) {
@@ -71,16 +73,17 @@ public class CreateMediaValidationService implements CreateMediaValidationUseCas
             }
         }
 
-        long size = length;
+        long sizeBytes = length;
         write(stagedOutput, prefix, length);
         byte[] buffer = new byte[8192];
         while (!eof) {
-            int count = read(input, buffer, 0, (int) Math.min(buffer.length, filenameType.getMaxBytes() + 1 - size));
+            int readLimit = (int) Math.min(buffer.length, filenameType.getMaxBytes() + 1 - sizeBytes);
+            int count = read(input, buffer, 0, readLimit);
             if (count < 0) {
                 break;
             }
-            size += count;
-            if (size > filenameType.getMaxBytes()) {
+            sizeBytes += count;
+            if (sizeBytes > filenameType.getMaxBytes()) {
                 throw new MediaValidationException(ValidationFailure.FILE_TOO_LARGE);
             }
             if (mp4 != null) {
@@ -91,10 +94,10 @@ public class CreateMediaValidationService implements CreateMediaValidationUseCas
             }
             write(stagedOutput, buffer, count);
         }
-        if (mp4 != null && mp4.result() == null) {
+        if (mp4 != null && mp4.result().isEmpty()) {
             throw new MediaValidationException(ValidationFailure.UNKNOWN_CONTENT);
         }
-        return ValidatedMedia.of(filenameType, size);
+        return CreateMediaValidationResult.of(filenameType, sizeBytes);
     }
 
     private static int read(InputStream input, byte[] buffer, int offset, int length) {

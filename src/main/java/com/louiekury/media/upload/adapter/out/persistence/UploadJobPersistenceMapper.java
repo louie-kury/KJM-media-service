@@ -16,7 +16,7 @@ public class UploadJobPersistenceMapper {
                 toBytes(job.getUploaderId()), job.getUsage().name(), job.getStatus(),
                 LocalDateTime.ofInstant(job.getCreatedAt(), ZoneOffset.UTC),
                 LocalDateTime.ofInstant(job.getUpdatedAt(), ZoneOffset.UTC), job.getFileName(),
-                job.getContentType(), job.getFileSize());
+                job.getContentType(), job.getFileSizeBytes());
     }
 
     public UploadJob toDomain(UploadJobJpaEntity entity) {
@@ -26,7 +26,7 @@ public class UploadJobPersistenceMapper {
         UploadJob job = new UploadJob(toUuid(entity.getId()), decodeObjectKey(entity.getObjectKey()),
                 toUuid(entity.getUploaderId()), MediaUsage.valueOf(entity.getUsage()),
                 entity.getCreatedAt().toInstant(ZoneOffset.UTC), entity.getUpdatedAt().toInstant(ZoneOffset.UTC),
-                entity.getFileName(), entity.getContentType(), entity.getFileSize());
+                entity.getFileName(), entity.getContentType(), entity.getFileSizeBytes());
         UploadJobValidator.validate(job);
         return job;
     }

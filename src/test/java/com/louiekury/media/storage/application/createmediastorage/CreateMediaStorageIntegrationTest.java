@@ -11,6 +11,7 @@ import com.louiekury.media.validation.application.service.MediaValidationExcepti
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.shared.MediaUsage;
+import com.louiekury.media.validation.domain.ValidationFailure;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -29,16 +30,23 @@ class CreateMediaStorageIntegrationTest {
     void storesOnlyAfterValidationAndCleansTemporaryFile() {
         var temp = new TemporaryFiles();
         var service = new CreateMediaStorageService(validator(), (key, path, type, size) -> {
+            assertTrue(temp.outputClosed);
             assertEquals("fresh-key", key);
             assertEquals(MediaType.PNG, type);
             assertEquals(PNG.length, size);
             try { assertArrayEquals(PNG, Files.readAllBytes(path)); }
             catch (IOException e) { throw new UncheckedIOException(e); }
         }, temp, temp, temp);
-        var result = service.createMediaStorage(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "fresh-key");
+        var command = CreateMediaStorageCommand.of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png",
+                input(PNG), "fresh-key");
+        var result = service.createMediaStorage(command, validated -> {
+            assertTrue(temp.outputClosed);
+            assertEquals(MediaType.PNG, validated.getType());
+            assertEquals(PNG.length, validated.getSizeBytes());
+        });
         assertEquals("fresh-key", result.getKey());
         assertEquals(MediaType.PNG, result.getType());
-        assertEquals(PNG.length, result.getSize());
+        assertEquals(PNG.length, result.getSizeBytes());
         assertFalse(Files.exists(temp.path));
     }
 
@@ -49,11 +57,32 @@ class CreateMediaStorageIntegrationTest {
             var temp = new TemporaryFiles();
             var calls = new AtomicInteger();
             var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> calls.incrementAndGet(), temp, temp, temp);
-            assertThrows(MediaValidationException.class, () -> service.createMediaStorage(MediaUsage.POST_ATTACHMENT,
-                    "a.png", "image/png", input(bytes), "key"));
+            assertThrows(MediaValidationException.class,
+                    () -> service.createMediaStorage(CreateMediaStorageCommand.of(
+                            MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(bytes), "key")));
             assertEquals(0, calls.get());
             assertFalse(Files.exists(temp.path));
         }
+    }
+
+    @Test
+    @DisplayName("입력 읽기가 실패하면 임시 출력을 닫고 파일을 삭제하며 호출자의 입력은 열어 둔다")
+    void readFailureClosesStagedOutputAndDeletesFile() {
+        var temp = new TemporaryFiles();
+        var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> fail("unexpected PUT"),
+                temp, temp, temp);
+        var input = new InputStream() {
+            @Override public int read() throws IOException { throw new IOException("read"); }
+            @Override public void close() { fail("호출자가 입력을 닫습니다"); }
+        };
+        var command = CreateMediaStorageCommand.of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input, "key");
+
+        var error = assertThrows(MediaValidationException.class,
+                () -> service.createMediaStorage(command, result -> fail("준비 기록을 생성하면 안 됩니다")));
+
+        assertEquals(ValidationFailure.READ_ERROR, error.getReason());
+        assertTrue(temp.outputClosed);
+        assertFalse(Files.exists(temp.path));
     }
 
     @Test
@@ -67,8 +96,9 @@ class CreateMediaStorageIntegrationTest {
                 calls.incrementAndGet();
                 throw new StorageException(failure, k);
             }, temp, temp, temp);
-            var error = assertThrows(StorageException.class, () -> service.createMediaStorage(MediaUsage.POST_ATTACHMENT,
-                    "a.png", "image/png", input(PNG), "key"));
+            var error = assertThrows(StorageException.class,
+                    () -> service.createMediaStorage(CreateMediaStorageCommand.of(
+                            MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key")));
             assertEquals(failure, error.getFailure());
             assertEquals("key", error.getKey());
             assertEquals(1, calls.get());
@@ -82,10 +112,11 @@ class CreateMediaStorageIntegrationTest {
         var temp = new TemporaryFiles();
         temp.failDelete = true;
         var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> {}, temp, temp, temp);
-        var error = assertThrows(StoredCleanupException.class, () -> service.createMediaStorage(MediaUsage.POST_ATTACHMENT,
-                "a.png", "image/png", input(PNG), "key"));
-        assertEquals("key", error.getStoredObject().getKey());
-        assertEquals(PNG.length, error.getStoredObject().getSize());
+        var error = assertThrows(StoredCleanupException.class,
+                () -> service.createMediaStorage(CreateMediaStorageCommand.of(
+                        MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key")));
+        assertEquals("key", error.getStorageResult().getKey());
+        assertEquals(PNG.length, error.getStorageResult().getSizeBytes());
     }
 
     @Test
@@ -94,8 +125,9 @@ class CreateMediaStorageIntegrationTest {
         var temp = new TemporaryFiles();
         temp.failDelete = true;
         var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> fail("unexpected PUT"), temp, temp, temp);
-        var error = assertThrows(MediaValidationException.class, () -> service.createMediaStorage(MediaUsage.POST_ATTACHMENT,
-                "a.png", "image/png", input(new byte[0]), "key"));
+        var error = assertThrows(MediaValidationException.class,
+                () -> service.createMediaStorage(CreateMediaStorageCommand.of(
+                        MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(new byte[0]), "key")));
         assertTrue(error.getSuppressed().length > 0);
     }
 
@@ -105,8 +137,9 @@ class CreateMediaStorageIntegrationTest {
         var temp = new TemporaryFiles();
         temp.failClose = true;
         var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> fail("unexpected PUT"), temp, temp, temp);
-        assertThrows(RuntimeException.class, () -> service.createMediaStorage(MediaUsage.POST_ATTACHMENT,
-                "a.png", "image/png", input(PNG), "key"));
+        assertThrows(RuntimeException.class,
+                () -> service.createMediaStorage(CreateMediaStorageCommand.of(
+                        MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key")));
         assertFalse(Files.exists(temp.path));
     }
 
@@ -117,8 +150,9 @@ class CreateMediaStorageIntegrationTest {
             var temp = new TemporaryFiles();
             temp.failPhase = phase;
             var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> fail("unexpected PUT"), temp, temp, temp);
-            assertThrows(RuntimeException.class, () -> service.createMediaStorage(MediaUsage.POST_ATTACHMENT,
-                    "a.png", "image/png", input(PNG), "key"));
+            assertThrows(RuntimeException.class,
+                    () -> service.createMediaStorage(CreateMediaStorageCommand.of(
+                            MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key")));
             if (temp.path != null) assertFalse(Files.exists(temp.path));
         }
     }
@@ -135,9 +169,11 @@ class CreateMediaStorageIntegrationTest {
             }, temp, temp, temp);
             byte[] image = new byte[10_000_000 + extra];
             System.arraycopy(PNG, 0, image, 0, PNG.length);
-            if (extra == 0) service.createMediaStorage(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(image), "key");
-            else assertThrows(MediaValidationException.class, () -> service.createMediaStorage(MediaUsage.POST_ATTACHMENT,
-                    "a.png", "image/png", input(image), "key"));
+            if (extra == 0) service.createMediaStorage(CreateMediaStorageCommand.of(
+                    MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(image), "key"));
+            else assertThrows(MediaValidationException.class,
+                    () -> service.createMediaStorage(CreateMediaStorageCommand.of(
+                            MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(image), "key")));
             assertEquals(1 - extra, calls.get());
             assertFalse(Files.exists(temp.path));
         }
@@ -150,6 +186,7 @@ class CreateMediaStorageIntegrationTest {
         Path path;
         boolean failDelete;
         boolean failClose;
+        boolean outputClosed;
         String failPhase;
         public Path createTemporaryMediaFile() throws IOException {
             if ("create".equals(failPhase)) throw new IOException("create failed");
@@ -164,6 +201,7 @@ class CreateMediaStorageIntegrationTest {
                 }
                 @Override public void close() throws IOException {
                     super.close();
+                    outputClosed = true;
                     if (failClose) throw new IOException("close failed");
                 }
             };

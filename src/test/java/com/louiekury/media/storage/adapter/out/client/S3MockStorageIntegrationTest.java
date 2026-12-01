@@ -41,7 +41,7 @@ class S3MockStorageIntegrationTest {
             storage.createMediaObject("delayed.png", file, MediaType.PNG, 3);
             var observed = storage.getMediaObjectMetadata("delayed.png").orElseThrow();
             assertEquals("delayed.png", observed.getKey());
-            assertEquals(3, observed.getSize());
+            assertEquals(3, observed.getSizeBytes());
             assertEquals("image/png", observed.getContentType());
         }
     }

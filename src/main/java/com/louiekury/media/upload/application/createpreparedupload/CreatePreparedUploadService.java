@@ -1,7 +1,8 @@
 package com.louiekury.media.upload.application.createpreparedupload;
 
+import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageCommand;
+import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageResult;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
-import com.louiekury.media.storage.application.model.StoredObject;
 import com.louiekury.media.upload.application.PreparedUploadException;
 import com.louiekury.media.upload.application.UploadJobValidator;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobCommand;
@@ -38,16 +39,17 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
         String key = keyPrefix + UUID.randomUUID();
         var attempt = new PreparationAttempt();
         try {
-            StoredObject stored = storage.createMediaStorage(command.getUsage(), command.getFileName(),
-                    command.getContentType(), command.getInput(), key, validated -> {
-                        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-                        UUID jobId = UUID.randomUUID();
-                        String contentType = validated.getType().getMimeType();
-                        UploadJobValidator.validate(new UploadJob(jobId, key, command.getUploaderId(),
-                                command.getUsage(), now, now, command.getFileName(), contentType, validated.getSize()));
-                        attempt.record(CreateUploadJobCommand.of(jobId, key, command.getUploaderId(),
-                                command.getUsage(), now, now, command.getFileName(), contentType, validated.getSize()));
-                    });
+            CreateMediaStorageCommand storageCommand = CreateMediaStorageCommand.of(command.getUsage(),
+                    command.getFileName(), command.getContentType(), command.getInput(), key);
+            CreateMediaStorageResult stored = storage.createMediaStorage(storageCommand, validated -> {
+                Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+                UUID jobId = UUID.randomUUID();
+                String contentType = validated.getType().getMimeType();
+                UploadJobValidator.validate(new UploadJob(jobId, key, command.getUploaderId(),
+                        command.getUsage(), now, now, command.getFileName(), contentType, validated.getSizeBytes()));
+                attempt.record(CreateUploadJobCommand.of(jobId, key, command.getUploaderId(),
+                        command.getUsage(), now, now, command.getFileName(), contentType, validated.getSizeBytes()));
+            });
             return CreatePreparedUploadResult.of(attempt.jobId, stored);
         } catch (RuntimeException failure) {
             if (attempt.jobId == null) {

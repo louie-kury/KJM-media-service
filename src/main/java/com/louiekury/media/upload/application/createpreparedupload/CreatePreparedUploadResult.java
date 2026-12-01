@@ -1,6 +1,6 @@
 package com.louiekury.media.upload.application.createpreparedupload;
 
-import com.louiekury.media.storage.application.model.StoredObject;
+import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageResult;
 import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Builder;
@@ -12,9 +12,9 @@ import lombok.RequiredArgsConstructor;
 @Builder(access = AccessLevel.PRIVATE)
 public class CreatePreparedUploadResult {
     private final UUID jobId;
-    private final StoredObject storedObject;
+    private final CreateMediaStorageResult storageResult;
 
-    public static CreatePreparedUploadResult of(UUID jobId, StoredObject storedObject) {
-        return builder().jobId(jobId).storedObject(storedObject).build();
+    public static CreatePreparedUploadResult of(UUID jobId, CreateMediaStorageResult storageResult) {
+        return builder().jobId(jobId).storageResult(storageResult).build();
     }
 }

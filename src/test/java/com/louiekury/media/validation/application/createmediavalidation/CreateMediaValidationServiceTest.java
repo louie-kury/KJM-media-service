@@ -8,6 +8,7 @@ import com.louiekury.media.validation.domain.ValidationFailure;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
+import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -25,16 +26,16 @@ class CreateMediaValidationServiceTest {
         byte[] bytes = {1, 2, 3};
         var output = new ByteArrayOutputStream();
 
-        var result = validation.createMediaValidation(
+        var result = validation.createMediaValidation(CreateMediaValidationCommand.of(
             MediaUsage.POST_ATTACHMENT,
             "sample.png",
             "image/png",
             new ByteArrayInputStream(bytes),
             output
-        );
+        ));
 
         assertEquals(MediaType.PNG, result.getType());
-        assertEquals(bytes.length, result.getSize());
+        assertEquals(bytes.length, result.getSizeBytes());
         assertArrayEquals(bytes, output.toByteArray());
     }
 
@@ -44,24 +45,24 @@ class CreateMediaValidationServiceTest {
         CreateMediaValidationUseCase validation = withDetectedType(MediaType.PNG);
         byte[] bytes = new byte[PNG_LIMIT_BYTES + 1];
 
-        var result = validation.createMediaValidation(
+        var result = validation.createMediaValidation(CreateMediaValidationCommand.of(
             MediaUsage.POST_ATTACHMENT,
             "sample.png",
             "image/png",
             new ByteArrayInputStream(bytes, 0, PNG_LIMIT_BYTES),
             OutputStream.nullOutputStream()
-        );
-        assertEquals(PNG_LIMIT_BYTES, result.getSize());
+        ));
+        assertEquals(PNG_LIMIT_BYTES, result.getSizeBytes());
 
         var error = assertThrows(
             MediaValidationException.class,
-            () -> validation.createMediaValidation(
+            () -> validation.createMediaValidation(CreateMediaValidationCommand.of(
                 MediaUsage.POST_ATTACHMENT,
                 "sample.png",
                 "image/png",
                 new ByteArrayInputStream(bytes),
                 OutputStream.nullOutputStream()
-            )
+            ))
         );
         assertEquals(ValidationFailure.FILE_TOO_LARGE, error.getReason());
     }
@@ -74,13 +75,13 @@ class CreateMediaValidationServiceTest {
 
         var error = assertThrows(
             MediaValidationException.class,
-            () -> validation.createMediaValidation(
+            () -> validation.createMediaValidation(CreateMediaValidationCommand.of(
                 MediaUsage.POST_ATTACHMENT,
                 "sample.png",
                 "image/png",
                 new ByteArrayInputStream(new byte[] {1}),
                 output
-            )
+            ))
         );
 
         assertEquals(ValidationFailure.TYPE_MISMATCH, error.getReason());
@@ -91,8 +92,8 @@ class CreateMediaValidationServiceTest {
         return new CreateMediaValidationService(
             new GetMediaContentTypePort() {
                 @Override
-                public MediaType getMediaContentType(byte[] prefix, int length) {
-                    return type;
+                public Optional<MediaType> getMediaContentType(byte[] prefix, int length) {
+                    return Optional.of(type);
                 }
 
                 @Override

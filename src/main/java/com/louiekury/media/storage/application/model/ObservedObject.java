@@ -10,14 +10,14 @@ import lombok.RequiredArgsConstructor;
 @Builder(access = AccessLevel.PRIVATE)
 public class ObservedObject {
     private final String key;
-    private final long size;
+    private final long sizeBytes;
     private final String contentType;
     private final String checksumSha256;
     private final String checksumType;
 
-    public static ObservedObject of(String key, long size, String contentType,
+    public static ObservedObject of(String key, long sizeBytes, String contentType,
                                     String checksumSha256, String checksumType) {
-        return ObservedObject.builder().key(key).size(size).contentType(contentType)
+        return ObservedObject.builder().key(key).sizeBytes(sizeBytes).contentType(contentType)
                 .checksumSha256(checksumSha256).checksumType(checksumType).build();
     }
 }

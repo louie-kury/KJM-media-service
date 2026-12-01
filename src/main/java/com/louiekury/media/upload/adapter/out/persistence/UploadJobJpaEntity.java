@@ -38,13 +38,13 @@ public class UploadJobJpaEntity implements Persistable<byte[]> {
     @Column(name = "content_type", length = 100)
     private String contentType;
     @Column(name = "file_size")
-    private Long fileSize;
+    private Long fileSizeBytes;
     @Transient
     private boolean newEntity = true;
 
     public UploadJobJpaEntity(byte[] jobId, byte[] objectKey, byte[] uploaderId, String usage,
             String status, LocalDateTime createdAt, LocalDateTime updatedAt, String fileName,
-            String contentType, Long fileSize) {
+            String contentType, Long fileSizeBytes) {
         this.jobId = jobId;
         this.objectKey = objectKey;
         this.uploaderId = uploaderId;
@@ -54,7 +54,7 @@ public class UploadJobJpaEntity implements Persistable<byte[]> {
         this.updatedAt = updatedAt;
         this.fileName = fileName;
         this.contentType = contentType;
-        this.fileSize = fileSize;
+        this.fileSizeBytes = fileSizeBytes;
     }
 
     @Override

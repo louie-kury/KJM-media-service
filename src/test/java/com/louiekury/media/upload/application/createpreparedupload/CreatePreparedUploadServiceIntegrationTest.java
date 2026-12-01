@@ -58,8 +58,8 @@ class CreatePreparedUploadServiceIntegrationTest {
             assertEquals(MediaUsage.PET_PROFILE, job.getUsage());
             assertEquals("PREPARED", job.getStatus());
             assertEquals("image/png", job.getContentType());
-            assertEquals((long) PNG.length, job.getFileSize());
-            assertEquals(job.getFileSize().longValue(), size);
+            assertEquals((long) PNG.length, job.getFileSizeBytes());
+            assertEquals(job.getFileSizeBytes().longValue(), size);
             assertEquals(job.getContentType(), type.getMimeType());
             try { assertArrayEquals(PNG, Files.readAllBytes(path)); }
             catch (IOException e) { throw new UncheckedIOException(e); }
@@ -72,7 +72,7 @@ class CreatePreparedUploadServiceIntegrationTest {
             assertEquals(index + 1, jobs.created.size());
             assertEquals(index + 1, puts);
             assertEquals(jobs.created.get(index).getJobId(), result.getJobId());
-            assertEquals(jobs.created.get(index).getObjectKey(), result.getStoredObject().getKey());
+            assertEquals(jobs.created.get(index).getObjectKey(), result.getStorageResult().getKey());
             assertFalse(Files.exists(temporary));
         }
         assertNotEquals(jobs.created.get(0).getJobId(), jobs.created.get(1).getJobId());
@@ -88,7 +88,7 @@ class CreatePreparedUploadServiceIntegrationTest {
         var result = service.upload(owner, MediaUsage.PET_PROFILE, "a.png", "image/png", new ByteArrayInputStream(PNG));
 
         assertEquals(1, puts);
-        String key = result.getStoredObject().getKey();
+        String key = result.getStorageResult().getKey();
         assertEquals(key, jobs.findById(result.getJobId()).orElseThrow().getObjectKey());
         assertTrue(key.startsWith("dev/media/"));
         String suffix = key.substring("dev/media/".length());
@@ -101,8 +101,8 @@ class CreatePreparedUploadServiceIntegrationTest {
         String prefix = "가".repeat(329);
         var service = new PreparedUploadService(storage((key, path, type, size) -> {}), jobs, prefix);
         var result = service.upload(owner, MediaUsage.PET_PROFILE, "a.png", "image/png", new ByteArrayInputStream(PNG));
-        assertEquals(1024, result.getStoredObject().getKey().getBytes(StandardCharsets.UTF_8).length);
-        assertEquals(result.getStoredObject().getKey(), jobs.created.get(0).getObjectKey());
+        assertEquals(1024, result.getStorageResult().getKey().getBytes(StandardCharsets.UTF_8).length);
+        assertEquals(result.getStorageResult().getKey(), jobs.created.get(0).getObjectKey());
     }
 
     @Test
@@ -143,7 +143,7 @@ class CreatePreparedUploadServiceIntegrationTest {
         var result = service.upload(owner, MediaUsage.PET_PROFILE, maxName, "image/png", new ByteArrayInputStream(maxBytes));
         var job = jobs.findById(result.getJobId()).orElseThrow();
         assertEquals(maxName, job.getFileName());
-        assertEquals((long) maxBytes.length, job.getFileSize());
+        assertEquals((long) maxBytes.length, job.getFileSizeBytes());
         assertThrows(IllegalArgumentException.class, () -> service.upload(owner, MediaUsage.PET_PROFILE,
                 "x" + maxName, "image/png", new ByteArrayInputStream(PNG)));
         assertThrows(MediaValidationException.class, () -> service.upload(owner, MediaUsage.PET_PROFILE,
@@ -236,8 +236,8 @@ class CreatePreparedUploadServiceIntegrationTest {
                 "a.png", "image/png", new ByteArrayInputStream(PNG)));
         var cause = assertInstanceOf(StoredCleanupException.class, thrown.getCause());
         var job = jobs.findById(thrown.getJobId()).orElseThrow();
-        assertEquals(job.getObjectKey(), cause.getStoredObject().getKey());
-        assertEquals(PNG.length, cause.getStoredObject().getSize());
+        assertEquals(job.getObjectKey(), cause.getStorageResult().getKey());
+        assertEquals(PNG.length, cause.getStorageResult().getSizeBytes());
         assertEquals(1, puts);
     }
 
@@ -266,7 +266,7 @@ class CreatePreparedUploadServiceIntegrationTest {
         public void createUploadJob(CreateUploadJobCommand command) {
             var job = new UploadJob(command.getJobId(), command.getObjectKey(), command.getUploaderId(),
                     command.getUsage(), command.getCreatedAt(), command.getUpdatedAt(), command.getFileName(),
-                    command.getContentType(), command.getFileSize());
+                    command.getContentType(), command.getFileSizeBytes());
             attemptedId = job.getJobId();
             onCreate.accept(job);
         }
