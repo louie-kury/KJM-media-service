@@ -50,8 +50,14 @@ public class MediaConfiguration {
     }
 
     @Bean
-    UploadJobPersistenceAdapter uploadJobPersistenceAdapter(UploadJobJpaRepository repository) {
-        return new UploadJobPersistenceAdapter(repository, new UploadJobPersistenceMapper());
+    UploadJobPersistenceMapper uploadJobPersistenceMapper() {
+        return new UploadJobPersistenceMapper();
+    }
+
+    @Bean
+    UploadJobPersistenceAdapter uploadJobPersistenceAdapter(UploadJobJpaRepository repository,
+            UploadJobPersistenceMapper mapper) {
+        return new UploadJobPersistenceAdapter(repository, mapper);
     }
 
     @Bean

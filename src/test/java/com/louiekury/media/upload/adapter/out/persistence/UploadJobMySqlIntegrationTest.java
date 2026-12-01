@@ -12,15 +12,18 @@ import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.MediaApplication;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.context.ConfigurableApplicationContext;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.shared.MediaUsage;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import jakarta.persistence.EntityManagerFactory;
 import javax.sql.DataSource;
 import java.io.ByteArrayInputStream;
 import java.io.PrintWriter;
+import java.nio.charset.CharacterCodingException;
 import java.nio.file.Files;
 import java.sql.*;
 import java.time.Instant;
@@ -60,7 +63,8 @@ class UploadJobMySqlIntegrationTest {
             try (Connection c = isolated.getConnection();
                  PreparedStatement insert = c.prepareStatement("""
                          INSERT INTO upload_job (job_uuid, object_key, uploader_uuid, media_usage, status, created_at, updated_at)
-                         VALUES (UUID_TO_BIN(?), 'legacy-key', UUID_TO_BIN(UUID()), 'PET_PROFILE', 'PREPARED', NOW(6), NOW(6))
+                         VALUES (UUID_TO_BIN(?), 'legacy-key', UUID_TO_BIN(UUID()), 'PET_PROFILE', 'PREPARED',
+                                 '2021-01-01 00:00:00.234567', '2021-01-01 00:00:00.345678')
                          """);
                  var migration = getClass().getResourceAsStream("/db/migration/V2__add_upload_job_metadata.sql");
                  Statement statement = c.createStatement()) {
@@ -79,17 +83,29 @@ class UploadJobMySqlIntegrationTest {
             }
             String databaseUrl = withDatabase(url, schema);
             try (ConfigurableApplicationContext context = new SpringApplicationBuilder(MediaApplication.class)
+                    .initializers(UploadJobReadTransactionProbe::installMapper)
                     .web(WebApplicationType.NONE)
                     .run("--spring.datasource.url=" + databaseUrl, "--spring.datasource.username=" + user,
                             "--spring.datasource.password=" + password, "--spring.jpa.hibernate.ddl-auto=none",
+                            "--spring.jpa.properties.hibernate.session_factory.statement_inspector="
+                                    + UploadJobReadTransactionProbe.class.getName(),
                             "--media.s3.bucket=test-bucket", "--media.s3.region=us-east-1")) {
+            var adapterDefinition = (AbstractBeanDefinition) context.getBeanFactory()
+                    .getBeanDefinition("uploadJobPersistenceAdapter");
+            assertNull(adapterDefinition.getInstanceSupplier(), "use the production adapter factory method");
             var repository = new JpaUploadJobAccess(context);
-            verifyCandidatePagination(repository);
-            UploadJob legacy = repository.findById(legacyId).orElseThrow();
+            var factory = context.getBean(EntityManagerFactory.class);
+            verifyCandidatePagination(repository, factory);
+            UploadJob legacy = UploadJobReadTransactionProbe.observe(factory, 1,
+                    () -> repository.findById(legacyId).orElseThrow());
             assertEquals("legacy-key", legacy.getObjectKey());
+            assertEquals(Instant.parse("2021-01-01T00:00:00.234567Z"), legacy.getCreatedAt());
+            assertEquals(Instant.parse("2021-01-01T00:00:00.345678Z"), legacy.getUpdatedAt());
             assertNull(legacy.getFileName());
             assertNull(legacy.getContentType());
             assertNull(legacy.getFileSize());
+            assertEquals(List.of(legacy), repository.findPreparedBefore(legacy.getUpdatedAt(), 1,
+                    UploadJobCursor.of(Instant.parse("2021-01-01T00:00:00Z"), legacyId)));
             verifyPreparedUpload(context);
             var time = Instant.parse("2026-11-29T12:00:00.123456Z");
             var job = new UploadJob(UUID.randomUUID(), "파일/" + UUID.randomUUID(), UUID.randomUUID(), MediaUsage.PET_PROFILE, time, time);
@@ -132,16 +148,18 @@ class UploadJobMySqlIntegrationTest {
                     try (ResultSet rows = s.executeQuery()) { assertTrue(rows.next()); assertEquals(1, rows.getInt(1)); }
                 }
             } finally { pool.shutdownNow(); }
+            verifyCorruptKey(isolated, repository);
             }
         } finally {
             try (Connection c = ds.getConnection(); Statement s = c.createStatement()) { s.execute("DROP DATABASE `" + schema + "`"); }
         }
     }
 
-    private static void verifyCandidatePagination(JpaUploadJobAccess repository) {
+    private static void verifyCandidatePagination(JpaUploadJobAccess repository, EntityManagerFactory factory) {
         Instant cutoff = Instant.parse("2020-01-01T00:00:00.123456Z");
         UUID uploader = UUID.randomUUID();
-        var first = new UploadJob(UUID.fromString("00000000-0000-0000-0000-000000000001"), "page-one", uploader, MediaUsage.PET_PROFILE, cutoff, cutoff);
+        var first = new UploadJob(UUID.fromString("00000000-0000-0000-0000-000000000001"),
+                "미디어/東京/🐾", uploader, MediaUsage.PET_PROFILE, cutoff, cutoff);
         var second = new UploadJob(UUID.fromString("80000000-0000-0000-0000-000000000000"), "page-two", uploader, MediaUsage.PET_PROFILE, cutoff, cutoff);
         Instant nextTime = cutoff.plusNanos(1000);
         var next = new UploadJob(UUID.fromString("00000000-0000-0000-0000-000000000000"), "page-next", uploader, MediaUsage.PET_PROFILE, nextTime, nextTime);
@@ -150,10 +168,13 @@ class UploadJobMySqlIntegrationTest {
         repository.create(first);
         repository.create(next);
         repository.create(later);
+        assertEquals(first, repository.findById(first.getJobId()).orElseThrow());
         assertEquals(List.of(first), repository.findPreparedBefore(cutoff, 1, null));
-        assertEquals(List.of(second), repository.findPreparedBefore(cutoff, 1, UploadJobCursor.of(cutoff, first.getJobId())));
+        assertEquals(List.of(second), UploadJobReadTransactionProbe.observe(factory, 1,
+                () -> repository.findPreparedBefore(cutoff, 1, UploadJobCursor.of(cutoff, first.getJobId()))));
         assertEquals(List.of(), repository.findPreparedBefore(cutoff, 100, UploadJobCursor.of(cutoff, second.getJobId())));
-        assertEquals(List.of(first, second), repository.findPreparedBefore(cutoff, 100, null));
+        assertEquals(List.of(first, second), UploadJobReadTransactionProbe.observe(factory, 2,
+                () -> repository.findPreparedBefore(cutoff, 100, null)));
         assertEquals(List.of(next), repository.findPreparedBefore(nextTime.plusNanos(999), 1,
                 UploadJobCursor.of(cutoff, second.getJobId())));
         assertEquals(List.of(first, second), repository.findPreparedBefore(nextTime.minusNanos(1), 100, null));
@@ -164,6 +185,30 @@ class UploadJobMySqlIntegrationTest {
         assertThrows(RuntimeException.class, () -> repository.findPreparedBefore(cutoff, 101, null));
         assertThrows(RuntimeException.class, () -> repository.findPreparedBefore(cutoff, 1, UploadJobCursor.of(null, first.getJobId())));
         assertThrows(RuntimeException.class, () -> repository.findPreparedBefore(cutoff, 1, UploadJobCursor.of(cutoff, null)));
+    }
+
+    private static void verifyCorruptKey(DataSource isolated, JpaUploadJobAccess repository) throws SQLException {
+        UUID corrupt = UUID.fromString("ffffffff-ffff-ffff-ffff-ffffffffffff");
+        try (Connection connection = isolated.getConnection();
+                PreparedStatement insert = connection.prepareStatement("""
+                        INSERT INTO upload_job (job_uuid, object_key, uploader_uuid, media_usage, status,
+                                                created_at, updated_at)
+                        VALUES (UUID_TO_BIN(?), X'FF', UUID_TO_BIN(UUID()), 'PET_PROFILE', 'PREPARED',
+                                '2020-01-01 00:00:00.123456', '2020-01-01 00:00:00.123456')
+                        """)) {
+            insert.setString(1, corrupt.toString());
+            assertEquals(1, insert.executeUpdate());
+        }
+        Instant cutoff = Instant.parse("2020-01-01T00:00:00.123456Z");
+        var cursor = UploadJobCursor.of(cutoff, UUID.fromString("00000000-0000-0000-0000-000000000001"));
+        assertCorruptKey(() -> repository.findById(corrupt));
+        assertCorruptKey(() -> repository.findPreparedBefore(cutoff, 3, null));
+        assertCorruptKey(() -> repository.findPreparedBefore(cutoff, 2, cursor));
+    }
+
+    private static void assertCorruptKey(org.junit.jupiter.api.function.Executable query) {
+        var error = assertThrows(IllegalStateException.class, query);
+        assertInstanceOf(CharacterCodingException.class, error.getCause());
     }
 
     private static void verifyPreparedUpload(ConfigurableApplicationContext context) {

@@ -16,6 +16,7 @@ import java.util.UUID;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.transaction.annotation.Transactional;
 
 @RequiredArgsConstructor
 public class UploadJobPersistenceAdapter implements CreateUploadJobPort, GetUploadJobPort {
@@ -30,11 +31,13 @@ public class UploadJobPersistenceAdapter implements CreateUploadJobPort, GetUplo
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Optional<UploadJob> getUploadJob(UUID jobId) {
         return repository.findById(mapper.toBytes(Objects.requireNonNull(jobId))).map(mapper::toDomain);
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<UploadJob> getPreparedUploadJobs(Instant cutoff, int limit, UploadJobCursor cursor) {
         Objects.requireNonNull(cutoff, "cutoff");
         if (limit < 1 || limit > 100) {
