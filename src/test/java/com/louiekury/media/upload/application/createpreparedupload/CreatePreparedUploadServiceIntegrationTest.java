@@ -1,4 +1,4 @@
-package com.louiekury.media.upload;
+package com.louiekury.media.upload.application.createpreparedupload;
 
 import com.louiekury.media.storage.adapter.out.file.LocalTemporaryMediaFileAdapter;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
@@ -7,8 +7,6 @@ import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.StoredCleanupException;
 import com.louiekury.media.storage.application.port.out.CreateMediaObjectPort;
 import com.louiekury.media.upload.application.PreparedUploadException;
-import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadCommand;
-import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobCommand;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
 import com.louiekury.media.upload.domain.UploadJob;
@@ -16,6 +14,7 @@ import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdap
 import com.louiekury.media.validation.application.service.MediaValidationException;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import com.louiekury.media.shared.MediaUsage;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -36,7 +35,7 @@ import java.util.Optional;
 import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
-class PreparedUploadServiceTest {
+class CreatePreparedUploadServiceIntegrationTest {
     static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     final UUID owner = UUID.randomUUID();
     final Jobs jobs = new Jobs();
@@ -45,7 +44,9 @@ class PreparedUploadServiceTest {
     boolean failCleanup;
     int puts;
 
-    @Test void commitsVerifiedMetadataBeforePuttingSameBytesWithAFreshKey() {
+    @Test
+    @DisplayName("같은 파일을 다시 업로드하면 매번 새 키로 준비 기록을 만든 뒤 검증된 바이트를 저장한다")
+    void commitsVerifiedMetadataBeforePuttingSameBytesWithAFreshKey() {
         String filename = "반려사진.png";
         var service = service((key, path, type, size) -> {
             var job = jobs.created.get(puts - 1);
@@ -70,14 +71,15 @@ class PreparedUploadServiceTest {
             var result = service.upload(owner, MediaUsage.PET_PROFILE, filename, "IMAGE/PNG", input);
             assertEquals(index + 1, jobs.created.size());
             assertEquals(index + 1, puts);
-            assertEquals(jobs.created.get(index).getJobId(), result.jobId());
-            assertEquals(jobs.created.get(index).getObjectKey(), result.storedObject().getKey());
+            assertEquals(jobs.created.get(index).getJobId(), result.getJobId());
+            assertEquals(jobs.created.get(index).getObjectKey(), result.getStoredObject().getKey());
             assertFalse(Files.exists(temporary));
         }
         assertNotEquals(jobs.created.get(0).getJobId(), jobs.created.get(1).getJobId());
         assertNotEquals(jobs.created.get(0).getObjectKey(), jobs.created.get(1).getObjectKey());
     }
 
+    @DisplayName("접두사 끝의 슬래시 수가 달라도 준비 기록과 객체 저장에 같은 키를 쓴다")
     @ParameterizedTest
     @ValueSource(strings = {"dev/media", "dev/media/", "dev/media//"})
     void recordsAndPutsTheSamePrefixedKey(String prefix) {
@@ -86,22 +88,26 @@ class PreparedUploadServiceTest {
         var result = service.upload(owner, MediaUsage.PET_PROFILE, "a.png", "image/png", new ByteArrayInputStream(PNG));
 
         assertEquals(1, puts);
-        String key = result.storedObject().getKey();
-        assertEquals(key, jobs.findById(result.jobId()).orElseThrow().getObjectKey());
+        String key = result.getStoredObject().getKey();
+        assertEquals(key, jobs.findById(result.getJobId()).orElseThrow().getObjectKey());
         assertTrue(key.startsWith("dev/media/"));
         String suffix = key.substring("dev/media/".length());
         assertEquals(UUID.fromString(suffix).toString(), suffix);
     }
 
-    @Test void acceptsPrefixAtTheUtf8ObjectKeyLimit() {
+    @Test
+    @DisplayName("접두사를 포함한 키가 UTF-8 1024바이트이면 업로드한다")
+    void acceptsPrefixAtTheUtf8ObjectKeyLimit() {
         String prefix = "가".repeat(329);
         var service = new PreparedUploadService(storage((key, path, type, size) -> {}), jobs, prefix);
         var result = service.upload(owner, MediaUsage.PET_PROFILE, "a.png", "image/png", new ByteArrayInputStream(PNG));
-        assertEquals(1024, result.storedObject().getKey().getBytes(StandardCharsets.UTF_8).length);
-        assertEquals(result.storedObject().getKey(), jobs.created.get(0).getObjectKey());
+        assertEquals(1024, result.getStoredObject().getKey().getBytes(StandardCharsets.UTF_8).length);
+        assertEquals(result.getStoredObject().getKey(), jobs.created.get(0).getObjectKey());
     }
 
-    @Test void rejectsInvalidPrefixesWhenServiceIsCreated() {
+    @Test
+    @DisplayName("접두사가 너무 길거나 잘못된 문자를 포함하면 서비스 생성 시 거부한다")
+    void rejectsInvalidPrefixesWhenServiceIsCreated() {
         var media = storage((key, path, type, size) -> fail("unexpected PUT"));
         for (String prefix : List.of("가".repeat(329) + "a", "dev/\nmedia", "dev/\uD800")) {
             assertThrows(IllegalArgumentException.class, () -> new PreparedUploadService(media, jobs, prefix));
@@ -110,7 +116,9 @@ class PreparedUploadServiceTest {
         assertEquals(0, puts);
     }
 
-    @Test void rejectsInvalidInputsBeforeCreatingAJobOrPuttingAnObject() {
+    @Test
+    @DisplayName("업로더나 파일 정보가 유효하지 않으면 준비 기록과 객체를 생성하지 않는다")
+    void rejectsInvalidInputsBeforeCreatingAJobOrPuttingAnObject() {
         var service = service((key, path, type, size) -> fail("unexpected PUT"));
         assertThrows(NullPointerException.class, () -> service.upload(null, MediaUsage.PET_PROFILE,
                 "a.png", "image/png", new ByteArrayInputStream(PNG)));
@@ -126,12 +134,14 @@ class PreparedUploadServiceTest {
         catch (IOException error) { throw new UncheckedIOException(error); }
     }
 
-    @Test void enforcesFilenameAndSizeLimitsBeforeRecording() {
+    @Test
+    @DisplayName("파일명과 크기가 상한이면 기록하고 상한을 넘으면 저장 전에 거부한다")
+    void enforcesFilenameAndSizeLimitsBeforeRecording() {
         var service = service((key, path, type, size) -> {});
         String maxName = "🐕".repeat(251) + ".png";
         byte[] maxBytes = Arrays.copyOf(PNG, 10_000_000);
         var result = service.upload(owner, MediaUsage.PET_PROFILE, maxName, "image/png", new ByteArrayInputStream(maxBytes));
-        var job = jobs.findById(result.jobId()).orElseThrow();
+        var job = jobs.findById(result.getJobId()).orElseThrow();
         assertEquals(maxName, job.getFileName());
         assertEquals((long) maxBytes.length, job.getFileSize());
         assertThrows(IllegalArgumentException.class, () -> service.upload(owner, MediaUsage.PET_PROFILE,
@@ -143,11 +153,15 @@ class PreparedUploadServiceTest {
         assertFalse(Files.exists(temporary));
     }
 
-    @Test void rejectsTooLongFilenameBeforeReadingOrCreatingTemporaryFile() {
+    @Test
+    @DisplayName("파일명이 너무 길면 입력을 읽거나 임시 파일을 만들기 전에 거부한다")
+    void rejectsTooLongFilenameBeforeReadingOrCreatingTemporaryFile() {
         assertFilenameRejectedBeforeReading("x".repeat(252) + ".png");
     }
 
-    @Test void rejectsInvalidUtf8FilenameBeforeReadingOrCreatingTemporaryFile() {
+    @Test
+    @DisplayName("파일명을 UTF-8로 인코딩할 수 없으면 입력을 읽거나 임시 파일을 만들기 전에 거부한다")
+    void rejectsInvalidUtf8FilenameBeforeReadingOrCreatingTemporaryFile() {
         assertFilenameRejectedBeforeReading("\uD800.png");
     }
 
@@ -177,6 +191,7 @@ class PreparedUploadServiceTest {
 
     enum DbFailure { DUPLICATE, INSERT_FAILED, COMMIT_RESPONSE_LOST }
 
+    @DisplayName("기록에 실패하거나 커밋 결과가 불명확하면 작업 ID를 전달하고 객체를 저장하지 않는다")
     @ParameterizedTest @EnumSource(DbFailure.class)
     void neverPutsAfterFailedOrUnconfirmedCommit(DbFailure failure) {
         var service = service((key, path, type, size) -> fail("unexpected PUT"));
@@ -195,6 +210,7 @@ class PreparedUploadServiceTest {
         assertFalse(Files.exists(temporary));
     }
 
+    @DisplayName("객체 저장이 실패하면 작업 ID로 준비 기록 하나와 실패 원인을 확인할 수 있다")
     @ParameterizedTest
     @EnumSource(value = StorageFailure.class, names = {"KEY_CONFLICT", "STORAGE_REJECTED", "STORAGE_OUTCOME_UNKNOWN"})
     void failedPutLeavesOneTraceablePreparedRecord(StorageFailure failure) {
@@ -211,7 +227,9 @@ class PreparedUploadServiceTest {
         assertFalse(Files.exists(temporary));
     }
 
-    @Test void cleanupFailureRetainsBothTheStoredResultAndTheRecordedJob() {
+    @Test
+    @DisplayName("객체 저장 후 임시 파일 정리가 실패하면 저장 결과와 준비 기록을 보존한다")
+    void cleanupFailureRetainsBothTheStoredResultAndTheRecordedJob() {
         failCleanup = true;
         var service = service((key, path, type, size) -> {});
         var thrown = assertThrows(PreparedUploadException.class, () -> service.upload(owner, MediaUsage.PET_PROFILE,
@@ -258,15 +276,13 @@ class PreparedUploadServiceTest {
     }
 
     private static class PreparedUploadService {
-        private final CreatePreparedUploadService delegate;
+        private final CreatePreparedUploadUseCase delegate;
         PreparedUploadService(CreateMediaStorageService storage, Jobs jobs) { this(storage, jobs, ""); }
         PreparedUploadService(CreateMediaStorageService storage, Jobs jobs, String prefix) {
             delegate = new CreatePreparedUploadService(storage, jobs, prefix, java.time.Clock.systemUTC());
         }
-        Result upload(UUID uploader, MediaUsage usage, String filename, String type, java.io.InputStream input) {
-            var result = delegate.createPreparedUpload(CreatePreparedUploadCommand.of(uploader, usage, filename, type, input));
-            return new Result(result.getJobId(), result.getStoredObject());
+        CreatePreparedUploadResult upload(UUID uploader, MediaUsage usage, String filename, String type, java.io.InputStream input) {
+            return delegate.createPreparedUpload(CreatePreparedUploadCommand.of(uploader, usage, filename, type, input));
         }
     }
-    private record Result(UUID jobId, com.louiekury.media.storage.application.model.StoredObject storedObject) { }
 }

@@ -22,7 +22,17 @@ Windows에서 테스트:
 
 이 명령은 파일 검사·저장·읽기, 준비 기록과 PUT의 호출 순서 및 실패 처리, 로컬 통신 장애와 ArchUnit 구조 규칙을 검사합니다. AWS SDK 저장·조회·키 충돌 검사는 격리된 Spring Boot 3 실행 환경의 테스트 전용 S3Mock을 사용합니다. `check`와 `build`도 이 테스트들을 포함합니다. 별도 S3 서버나 실제 AWS 자격 증명은 필요하지 않습니다. 일반 테스트 결과는 `build/reports/tests/test/index.html`에서, S3Mock 테스트 결과는 `build/reports/tests/s3MockTest/index.html`에서 확인합니다.
 
-실제 MySQL 통합 테스트는 위 명령에서 제외되며 별도로 실행합니다. 테스트는 접속한 서버에 임의 이름의 `media_test_...` 데이터베이스를 생성하고 그 안에서 마이그레이션과 테이블 읽기·쓰기 등을 실행한 뒤 데이터베이스를 삭제합니다. **애플리케이션 데이터가 없는 격리된 테스트 전용 MySQL 서버**를 사용하세요. 테스트 계정에는 해당 임시 데이터베이스의 `CREATE`·`DROP`과 내부 테이블 생성·조회·삽입 등 테스트에 필요한 권한이 필요합니다. 강제 종료 등으로 정리가 중단되면 임시 데이터베이스가 남을 수 있습니다.
+테스트를 환경별로 확인할 때는 다음 명령을 사용합니다.
+
+| 명령 | 실행 범위 |
+| --- | --- |
+| `.\gradlew.bat test -x s3MockTest` | 단위·구조 검사와 전용 서버가 필요 없는 통합 검사. 실제 시그니처 판별, Spring Bean 조립, 루프백 HTTP 통신을 포함합니다. |
+| `.\gradlew.bat s3MockTest` | S3Mock과 AWS SDK를 연결하는 저장·읽기 통합 검사와 S3 읽기의 루프백 HTTP·입력 검증 7건 |
+| `.\gradlew.bat mysqlTest --rerun` | 현재 접속 설정으로 실제 MySQL 통합 검사를 매번 다시 실행합니다. |
+
+각 태스크의 JUnit XML은 `build/test-results/<태스크명>/TEST-*.xml`에 생성됩니다.
+
+실제 MySQL 통합 테스트는 일반 `test`에서 제외되며 별도로 실행합니다. 테스트는 접속한 서버에 임의 이름의 `media_test_...` 데이터베이스를 생성하고 그 안에서 마이그레이션과 테이블 읽기·쓰기 등을 실행한 뒤 데이터베이스를 삭제합니다. **애플리케이션 데이터가 없는 격리된 테스트 전용 MySQL 서버**를 사용하세요. 테스트 계정에는 해당 임시 데이터베이스의 `CREATE`·`DROP`과 내부 테이블 생성·조회·삽입 등 테스트에 필요한 권한이 필요합니다. 강제 종료 등으로 정리가 중단되면 임시 데이터베이스가 남을 수 있습니다.
 
 필수 환경 변수는 `MEDIA_TEST_JDBC_URL`, `MEDIA_TEST_DB_USER`, `MEDIA_TEST_DB_PASSWORD`입니다. JDBC URL에 기존 데이터베이스 이름은 선택 사항입니다. 예를 들어 이름이 없는 `jdbc:mysql://127.0.0.1:3306/` 또는 기존 데이터베이스를 지정한 `jdbc:mysql://127.0.0.1:3306/mysql`을 사용할 수 있습니다. 아래 예시의 주소와 사용자 이름은 테스트 환경에 맞게 바꾸세요. 비밀번호는 입력 중 화면에 표시되지 않으며, 기존 프로세스 환경 변수는 실행 후 복원합니다.
 
@@ -36,7 +46,7 @@ try {
     $secureMediaTestPassword = Read-Host 'MySQL 테스트 계정 비밀번호' -AsSecureString
     $mediaTestCredential = [System.Management.Automation.PSCredential]::new('media_test_user', $secureMediaTestPassword)
     $env:MEDIA_TEST_DB_PASSWORD = $mediaTestCredential.GetNetworkCredential().Password
-    .\gradlew.bat mysqlTest
+    .\gradlew.bat mysqlTest --rerun
 } finally {
     $env:MEDIA_TEST_JDBC_URL = $previousMediaTestUrl
     $env:MEDIA_TEST_DB_USER = $previousMediaTestUser

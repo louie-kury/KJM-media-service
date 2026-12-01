@@ -1,10 +1,10 @@
-package com.louiekury.media.storage;
+package com.louiekury.media.storage.adapter.out.client;
 
-import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.shared.MediaType;
 import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -24,10 +24,12 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class S3MediaObjectStorageWireTest {
+class S3MediaObjectStorageWireIntegrationTest {
     @TempDir Path directory;
 
-    @Test void sdkSendsConditionalPutAndDoesNotOverwriteOnConflict() throws Exception {
+    @Test
+    @DisplayName("조건부 PUT이 충돌하면 원래 객체를 덮어쓰지 않는다")
+    void sdkSendsConditionalPutAndDoesNotOverwriteOnConflict() throws Exception {
         byte[] original = {1, 2, 3};
         byte[] replacement = {9, 8, 7};
         var current = new AtomicReference<byte[]>();
@@ -59,7 +61,9 @@ class S3MediaObjectStorageWireTest {
         } finally { server.stop(0); }
     }
 
-    @Test void lostResponseIsUnknownAndSdkDoesNotRetry() throws Exception {
+    @Test
+    @DisplayName("PUT 응답이 유실되면 결과 불명으로 처리하고 재시도하지 않는다")
+    void lostResponseIsUnknownAndSdkDoesNotRetry() throws Exception {
         var requests = new AtomicInteger();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
@@ -79,7 +83,9 @@ class S3MediaObjectStorageWireTest {
         } finally { server.stop(0); }
     }
 
-    @Test void distinguishesConditionalConflictRejectionAndUnknownOutcomes() throws Exception {
+    @Test
+    @DisplayName("조건부 PUT 응답에 따라 충돌과 거부 및 결과 불명을 구분한다")
+    void distinguishesConditionalConflictRejectionAndUnknownOutcomes() throws Exception {
         for (Object[] sample : new Object[][] {
                 {409, "STORAGE_CONCURRENT_CONFLICT"}, {412, "KEY_CONFLICT"},
                 {403, "STORAGE_REJECTED"}, {408, "STORAGE_OUTCOME_UNKNOWN"},

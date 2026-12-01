@@ -31,10 +31,13 @@ dependencies {
     implementation 'software.amazon.awssdk:ssooidc:2.59.6'
 }
 
+def mysqlTests = ['**/UploadJobMySqlIntegrationTest.class']
+def s3MockTests = ['**/S3MediaObjectReadIntegrationTest.class', '**/S3MockStorageIntegrationTest.class']
+
 tasks.named('test') {
     useJUnitPlatform()
-    exclude '**/UploadJobMySqlTest.class'
-    exclude '**/S3MediaObjectReadTest.class', '**/S3MockStorageIntegrationTest.class'
+    exclude mysqlTests
+    exclude s3MockTests
     dependsOn 's3MockTest'
 }
 
@@ -47,7 +50,7 @@ tasks.register('s3MockTest', Test) {
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.output + sourceSets.main.output + s3MockRuntime
     useJUnitPlatform()
-    include '**/S3MediaObjectReadTest.class', '**/S3MockStorageIntegrationTest.class'
+    include s3MockTests
 }
 
 tasks.register('mysqlTest', Test) {
@@ -56,6 +59,6 @@ tasks.register('mysqlTest', Test) {
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
-    include '**/UploadJobMySqlTest.class'
+    include mysqlTests
 }
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }

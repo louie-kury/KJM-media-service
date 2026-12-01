@@ -1,10 +1,10 @@
-package com.louiekury.media.storage;
+package com.louiekury.media.storage.adapter.out.client;
 
 import com.adobe.testing.s3mock.junit5.S3MockExtension;
-import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.shared.MediaType;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
@@ -25,7 +25,9 @@ class S3MockStorageIntegrationTest {
             .withSecureConnection(false).build();
     @TempDir Path directory;
 
-    @Test void observesObjectAfterDelayedWrite() throws Exception {
+    @Test
+    @DisplayName("지연된 쓰기가 완료된 뒤 다시 조회하면 객체를 확인할 수 있다")
+    void observesObjectAfterDelayedWrite() throws Exception {
         Path file = directory.resolve("delayed.png");
         try (S3Client client = S3.createS3ClientV2();
              S3MediaObjectStorageAdapter storage = new S3MediaObjectStorageAdapter(S3Client.builder()
@@ -44,7 +46,9 @@ class S3MockStorageIntegrationTest {
         }
     }
 
-    @Test void conditionalPutPreservesOriginalObjectOnConflict() throws Exception {
+    @Test
+    @DisplayName("같은 키에 조건부 PUT이 충돌하면 원래 객체를 보존한다")
+    void conditionalPutPreservesOriginalObjectOnConflict() throws Exception {
         byte[] original = {1, 2, 3};
         byte[] replacement = {4, 5, 6};
         Path file = directory.resolve("upload.png");
