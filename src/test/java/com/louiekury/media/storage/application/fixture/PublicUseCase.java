@@ -1,2 +1,4 @@
 package com.louiekury.media.storage.application.fixture;
-public interface PublicUseCase {}
+public interface PublicUseCase {
+    PublicResult get();
+}
