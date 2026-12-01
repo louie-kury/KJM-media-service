@@ -1,12 +1,14 @@
 package com.louiekury.media.upload.adapter.out.persistence;
 
 import com.louiekury.media.domain.exception.BusinessException;
+import com.louiekury.media.domain.exception.ErrorCode;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.function.Consumer;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Propagation;
@@ -23,6 +25,37 @@ public interface UploadJobJpaRepository extends JpaRepository<UploadJobJpaEntity
             throw failure;
         }
     }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    default int complete(
+        UploadJobJpaEntity expected,
+        LocalDateTime completedAt,
+        Consumer<BusinessException> recordFailure
+    ) {
+        try {
+            return updateCompletion(expected, completedAt);
+        } catch (DataAccessException error) {
+            var failure = new BusinessException(ErrorCode.UPLOAD_JOB_WRITE_FAILED, error);
+            recordFailure.accept(failure);
+            throw failure;
+        }
+    }
+
+    @Modifying
+    @Query(value = """
+            UPDATE upload_job SET status = 'COMPLETED', updated_at = :completedAt
+            WHERE job_uuid = :#{#expected.id} AND CAST(status AS BINARY) = 'PREPARED'
+              AND object_key = :#{#expected.objectKey} AND uploader_uuid = :#{#expected.uploaderId}
+              AND CAST(media_usage AS BINARY) = CAST(:#{#expected.usage} AS BINARY)
+              AND created_at = :#{#expected.createdAt} AND updated_at = :#{#expected.updatedAt}
+              AND CAST(file_name AS BINARY) = CAST(:#{#expected.fileName} AS BINARY)
+              AND CAST(content_type AS BINARY) = CAST(:#{#expected.contentType} AS BINARY)
+              AND file_size = :#{#expected.fileSizeBytes} AND checksum_sha256 = :#{#expected.checksumSha256}
+            """, nativeQuery = true)
+    int updateCompletion(
+        @Param("expected") UploadJobJpaEntity expected,
+        @Param("completedAt") LocalDateTime completedAt
+    );
 
     @Query(value = """
             SELECT * FROM upload_job WHERE status = 'PREPARED' AND updated_at <= :cutoff

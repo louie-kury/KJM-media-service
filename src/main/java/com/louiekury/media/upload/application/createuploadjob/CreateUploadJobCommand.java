@@ -21,6 +21,7 @@ public class CreateUploadJobCommand {
     private final String fileName;
     private final String contentType;
     private final Long fileSizeBytes;
+    private final String checksumSha256;
 
     public static CreateUploadJobCommand of(
         UUID jobId,
@@ -33,6 +34,32 @@ public class CreateUploadJobCommand {
         String contentType,
         Long fileSizeBytes
     ) {
+        return of(
+            jobId,
+            objectKey,
+            uploaderId,
+            usage,
+            createdAt,
+            updatedAt,
+            fileName,
+            contentType,
+            fileSizeBytes,
+            null
+        );
+    }
+
+    public static CreateUploadJobCommand of(
+        UUID jobId,
+        String objectKey,
+        UUID uploaderId,
+        MediaUsage usage,
+        Instant createdAt,
+        Instant updatedAt,
+        String fileName,
+        String contentType,
+        Long fileSizeBytes,
+        String checksumSha256
+    ) {
         return builder()
             .jobId(jobId)
             .objectKey(objectKey)
@@ -43,6 +70,7 @@ public class CreateUploadJobCommand {
             .fileName(fileName)
             .contentType(contentType)
             .fileSizeBytes(fileSizeBytes)
+            .checksumSha256(checksumSha256)
             .build();
     }
 }

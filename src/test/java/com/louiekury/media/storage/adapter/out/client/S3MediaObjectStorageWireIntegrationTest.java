@@ -39,12 +39,14 @@ class S3MediaObjectStorageWireIntegrationTest {
         var current = new AtomicReference<byte[]>();
         var requests = new AtomicInteger();
         var condition = new AtomicReference<String>();
+        var sentChecksum = new AtomicReference<String>();
         var method = new AtomicReference<String>();
         var path = new AtomicReference<String>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             requests.incrementAndGet();
             condition.set(exchange.getRequestHeaders().getFirst("If-None-Match"));
+            sentChecksum.set(exchange.getRequestHeaders().getFirst("x-amz-checksum-sha256"));
             method.set(exchange.getRequestMethod());
             path.set(exchange.getRequestURI().getPath());
             byte[] body = exchange.getRequestBody().readAllBytes();
@@ -60,11 +62,13 @@ class S3MediaObjectStorageWireIntegrationTest {
         try (var storage = storage(server)) {
             Path file = directory.resolve("upload");
             Files.write(file, original);
-            storage.createMediaObject("new-key", file, MediaType.PNG, original.length);
+            String checksum = "A5BYxvLAy0ksUzsKTRTvd8wPeKvMztUofYShogEc+4E=";
+            storage.createMediaObject("new-key", file, MediaType.PNG, original.length, checksum);
             assertEquals(1, requests.get());
             assertEquals("PUT", method.get());
             assertEquals("/test-bucket/new-key", path.get());
             assertEquals("*", condition.get());
+            assertEquals(checksum, sentChecksum.get());
             assertArrayEquals(original, current.get());
             Files.write(file, replacement);
             var failure = assertThrows(

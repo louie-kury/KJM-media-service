@@ -27,7 +27,8 @@ public class CreateUploadJobService implements CreateUploadJobUseCase {
             command.getUpdatedAt(),
             command.getFileName(),
             command.getContentType(),
-            command.getFileSizeBytes()
+            command.getFileSizeBytes(),
+            command.getChecksumSha256()
         );
         UploadJobValidator.validate(job);
         port.createUploadJob(job);

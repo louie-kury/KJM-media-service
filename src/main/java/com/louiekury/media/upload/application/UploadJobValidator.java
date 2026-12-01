@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.Base64;
 
 public final class UploadJobValidator {
     private UploadJobValidator() {
@@ -26,6 +27,14 @@ public final class UploadJobValidator {
         validateObjectKey(job.getObjectKey());
         validateTime(job.getCreatedAt());
         validateTime(job.getUpdatedAt());
+        if (!UploadJob.PREPARED.equals(job.getStatus()) && !job.isCompleted()) {
+            throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "invalid upload job status");
+        }
+        String checksum = job.getChecksumSha256();
+        if (job.isCompleted() || checksum != null) {
+            validateChecksum(checksum);
+            requireInput(job.getFileName(), "fileName");
+        }
         if (job.getFileName() != null || job.getContentType() != null || job.getFileSizeBytes() != null) {
             validateFileName(job.getFileName());
             if (job.getContentType() == null || job.getContentType().isBlank() || job.getContentType().length() > 100
@@ -33,6 +42,19 @@ public final class UploadJobValidator {
                 throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "invalid upload file metadata");
             }
         }
+    }
+
+    private static void validateChecksum(String checksum) {
+        requireInput(checksum, "checksumSha256");
+        try {
+            byte[] bytes = Base64.getDecoder().decode(checksum);
+            if (bytes.length == 32 && Base64.getEncoder().encodeToString(bytes).equals(checksum)) {
+                return;
+            }
+        } catch (IllegalArgumentException error) {
+            throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "invalid SHA-256 checksum", error);
+        }
+        throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "invalid SHA-256 checksum");
     }
 
     public static void validateObjectKey(String objectKey) {

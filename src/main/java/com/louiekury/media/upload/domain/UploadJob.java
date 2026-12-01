@@ -6,6 +6,9 @@ import java.util.Objects;
 import java.util.UUID;
 
 public class UploadJob {
+    public static final String PREPARED = "PREPARED";
+    public static final String COMPLETED = "COMPLETED";
+
     private final UUID jobId;
     private final String objectKey;
     private final UUID uploaderId;
@@ -15,6 +18,8 @@ public class UploadJob {
     private final String fileName;
     private final String contentType;
     private final Long fileSizeBytes;
+    private final String status;
+    private final String checksumSha256;
 
     public UploadJob(
         UUID jobId,
@@ -38,6 +43,49 @@ public class UploadJob {
         String contentType,
         Long fileSizeBytes
     ) {
+        this(jobId, objectKey, uploaderId, usage, createdAt, updatedAt, fileName, contentType, fileSizeBytes, null);
+    }
+
+    public UploadJob(
+        UUID jobId,
+        String objectKey,
+        UUID uploaderId,
+        MediaUsage usage,
+        Instant createdAt,
+        Instant updatedAt,
+        String fileName,
+        String contentType,
+        Long fileSizeBytes,
+        String checksumSha256
+    ) {
+        this(
+            jobId,
+            objectKey,
+            uploaderId,
+            usage,
+            createdAt,
+            updatedAt,
+            fileName,
+            contentType,
+            fileSizeBytes,
+            checksumSha256,
+            PREPARED
+        );
+    }
+
+    public UploadJob(
+        UUID jobId,
+        String objectKey,
+        UUID uploaderId,
+        MediaUsage usage,
+        Instant createdAt,
+        Instant updatedAt,
+        String fileName,
+        String contentType,
+        Long fileSizeBytes,
+        String checksumSha256,
+        String status
+    ) {
         this.jobId = jobId;
         this.uploaderId = uploaderId;
         this.usage = usage;
@@ -47,6 +95,8 @@ public class UploadJob {
         this.fileName = fileName;
         this.contentType = contentType;
         this.fileSizeBytes = fileSizeBytes;
+        this.checksumSha256 = checksumSha256;
+        this.status = status;
     }
 
     public UUID getJobId() {
@@ -86,7 +136,22 @@ public class UploadJob {
     }
 
     public String getStatus() {
-        return "PREPARED";
+        return status;
+    }
+
+    public String getChecksumSha256() {
+        return checksumSha256;
+    }
+
+    public boolean isCompleted() {
+        return COMPLETED.equals(status);
+    }
+
+    public boolean hasSamePreparation(UploadJob other) {
+        return jobId.equals(other.jobId) && objectKey.equals(other.objectKey) && uploaderId.equals(other.uploaderId)
+            && usage == other.usage && createdAt.equals(other.createdAt) && Objects.equals(fileName, other.fileName)
+            && Objects.equals(contentType, other.contentType) && Objects.equals(fileSizeBytes, other.fileSizeBytes)
+            && Objects.equals(checksumSha256, other.checksumSha256);
     }
 
     @Override
@@ -97,15 +162,24 @@ public class UploadJob {
         if (!(other instanceof UploadJob job)) {
             return false;
         }
-        return jobId.equals(job.jobId) && objectKey.equals(job.objectKey) && uploaderId.equals(job.uploaderId)
-            && usage == job.usage && createdAt.equals(job.createdAt) && updatedAt.equals(job.updatedAt)
-            && Objects.equals(fileName, job.fileName) && Objects.equals(contentType, job.contentType)
-            && Objects.equals(fileSizeBytes, job.fileSizeBytes);
+        return hasSamePreparation(job) && updatedAt.equals(job.updatedAt) && status.equals(job.status);
     }
 
     @Override
     public int hashCode() {
         return Objects
-            .hash(jobId, objectKey, uploaderId, usage, createdAt, updatedAt, fileName, contentType, fileSizeBytes);
+            .hash(
+                jobId,
+                objectKey,
+                uploaderId,
+                usage,
+                createdAt,
+                updatedAt,
+                fileName,
+                contentType,
+                fileSizeBytes,
+                checksumSha256,
+                status
+            );
     }
 }

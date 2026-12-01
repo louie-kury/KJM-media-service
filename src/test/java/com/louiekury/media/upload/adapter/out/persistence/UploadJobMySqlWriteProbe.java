@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
 
@@ -22,6 +23,8 @@ final class UploadJobMySqlWriteProbe extends DelegatingDataSource {
     boolean loseCommitReply;
     boolean loseRollbackReply;
     volatile CyclicBarrier insertBarrier;
+    volatile Runnable beforeCompletionCommit;
+    final AtomicBoolean loseCompletionCommitReply = new AtomicBoolean();
 
     UploadJobMySqlWriteProbe(DataSource delegate) {
         super(delegate);
@@ -30,11 +33,23 @@ final class UploadJobMySqlWriteProbe extends DelegatingDataSource {
     @Override
     public Connection getConnection() throws SQLException {
         Connection connection = super.getConnection();
+        var completionUpdated = new AtomicBoolean();
         return (Connection) Proxy
             .newProxyInstance(
                 Connection.class.getClassLoader(),
                 new Class<?>[]{Connection.class},
                 (proxy, method, args) -> {
+                    if (completionUpdated.get() && method.getName().equals("commit")) {
+                        var gate = beforeCompletionCommit;
+                        if (gate != null) {
+                            gate.run();
+                        }
+                        connection.commit();
+                        if (loseCompletionCommitReply.getAndSet(false)) {
+                            throw new SQLRecoverableException("test completion commit reply lost", "08007");
+                        }
+                        return null;
+                    }
                     if (observe && method.getName().equals("commit")) {
                         events.add("JDBC commit");
                         connection.commit();
@@ -51,10 +66,30 @@ final class UploadJobMySqlWriteProbe extends DelegatingDataSource {
                         throw new SQLRecoverableException("test rollback reply lost", "08006");
                     }
                     Object result = invoke(connection, method, args);
-                    if ((observe || insertBarrier != null) && result instanceof PreparedStatement statement
-                        && method.getName().equals("prepareStatement")
-                        && ((String) args[0]).toLowerCase(Locale.ROOT).startsWith("insert into upload_job")) {
-                        return observeInsert(statement);
+                    if (result instanceof PreparedStatement statement && method.getName().equals("prepareStatement")) {
+                        String sql = ((String) args[0]).stripLeading().toLowerCase(Locale.ROOT);
+                        if ((observe || insertBarrier != null) && sql.startsWith("insert into upload_job")) {
+                            return observeInsert(statement);
+                        }
+                        if ((beforeCompletionCommit != null || loseCompletionCommitReply.get())
+                            && sql.startsWith("update upload_job")) {
+                            return observeCompletion(statement, completionUpdated);
+                        }
+                    }
+                    return result;
+                }
+            );
+    }
+
+    private PreparedStatement observeCompletion(PreparedStatement statement, AtomicBoolean completionUpdated) {
+        return (PreparedStatement) Proxy
+            .newProxyInstance(
+                PreparedStatement.class.getClassLoader(),
+                new Class<?>[]{PreparedStatement.class},
+                (proxy, method, args) -> {
+                    Object result = invoke(statement, method, args);
+                    if (method.getName().equals("executeUpdate") && Integer.valueOf(1).equals(result)) {
+                        completionUpdated.set(true);
                     }
                     return result;
                 }

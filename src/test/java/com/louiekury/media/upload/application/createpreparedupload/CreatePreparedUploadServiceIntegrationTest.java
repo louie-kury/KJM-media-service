@@ -24,9 +24,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
@@ -52,6 +55,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 class CreatePreparedUploadServiceIntegrationTest {
     static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10};
+    static final String PNG_SHA256 = "TEtqO+ExSrhhOL70MU3eAi5gCWDYaJosj4YxgC0g2rY=";
+    static final Instant COMPLETED_AT = Instant.parse("2026-12-01T09:30:00.123456Z");
     final UUID owner = UUID.randomUUID();
     final Jobs jobs = new Jobs();
     @TempDir
@@ -64,7 +69,7 @@ class CreatePreparedUploadServiceIntegrationTest {
     @DisplayName("같은 파일을 다시 업로드하면 매번 새 키로 준비 기록을 만든 뒤 검증된 바이트를 저장한다")
     void commitsVerifiedMetadataBeforePuttingSameBytesWithAFreshKey() {
         String filename = "반려사진.png";
-        var service = service((key, path, type, size) -> {
+        var service = service((key, path, type, size, checksum) -> {
             var job = jobs.created.get(puts - 1);
             assertEquals(job.getObjectKey(), key);
             assertEquals(UUID.fromString(key).toString(), key);
@@ -77,6 +82,9 @@ class CreatePreparedUploadServiceIntegrationTest {
             assertEquals((long) PNG.length, job.getFileSizeBytes());
             assertEquals(job.getFileSizeBytes().longValue(), size);
             assertEquals(job.getContentType(), type.getMimeType());
+            assertEquals(PNG_SHA256, job.getChecksumSha256());
+            assertEquals(PNG_SHA256, checksum);
+            assertFalse(jobs.completed.containsKey(job.getJobId()));
             try {
                 assertArrayEquals(PNG, Files.readAllBytes(path));
             } catch (IOException e) {
@@ -95,6 +103,8 @@ class CreatePreparedUploadServiceIntegrationTest {
             assertEquals(index + 1, puts);
             assertEquals(jobs.created.get(index).getJobId(), result.getJobId());
             assertEquals(jobs.created.get(index).getObjectKey(), result.getStorageResult().getKey());
+            assertEquals(COMPLETED_AT, result.getCompletedAt());
+            assertEquals(COMPLETED_AT, jobs.completed.get(result.getJobId()));
             assertFalse(Files.exists(temporary));
         }
         assertNotEquals(jobs.created.get(0).getJobId(), jobs.created.get(1).getJobId());
@@ -105,7 +115,7 @@ class CreatePreparedUploadServiceIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"dev/media", "dev/media/", "dev/media//"})
     void recordsAndPutsTheSamePrefixedKey(String prefix) {
-        var media = storage((key, path, type, size) -> assertEquals(jobs.created.get(0).getObjectKey(), key));
+        var media = storage((key, path, type, size, checksum) -> assertEquals(jobs.created.get(0).getObjectKey(), key));
         var service = new PreparedUploadService(media, jobs, prefix);
         var result = service.upload(owner, MediaUsage.PET_PROFILE, "a.png", "image/png", new ByteArrayInputStream(PNG));
 
@@ -121,7 +131,7 @@ class CreatePreparedUploadServiceIntegrationTest {
     @DisplayName("접두사를 포함한 키가 UTF-8 1024바이트이면 업로드한다")
     void acceptsPrefixAtTheUtf8ObjectKeyLimit() {
         String prefix = "가".repeat(329);
-        var service = new PreparedUploadService(storage((key, path, type, size) -> {
+        var service = new PreparedUploadService(storage((key, path, type, size, checksum) -> {
         }), jobs, prefix);
         var result = service.upload(owner, MediaUsage.PET_PROFILE, "a.png", "image/png", new ByteArrayInputStream(PNG));
         assertEquals(1024, result.getStorageResult().getKey().getBytes(StandardCharsets.UTF_8).length);
@@ -131,7 +141,7 @@ class CreatePreparedUploadServiceIntegrationTest {
     @Test
     @DisplayName("접두사가 너무 길거나 잘못된 문자를 포함하면 서비스 생성 시 거부한다")
     void rejectsInvalidPrefixesWhenServiceIsCreated() {
-        var media = storage((key, path, type, size) -> fail("unexpected PUT"));
+        var media = storage((key, path, type, size, checksum) -> fail("unexpected PUT"));
         for (String prefix : List.of("가".repeat(329) + "a", "dev/\nmedia", "dev/\uD800")) {
             assertThrows(IllegalArgumentException.class, () -> new PreparedUploadService(media, jobs, prefix));
         }
@@ -142,7 +152,7 @@ class CreatePreparedUploadServiceIntegrationTest {
     @Test
     @DisplayName("업로더나 파일 정보가 유효하지 않으면 준비 기록과 객체를 생성하지 않는다")
     void rejectsInvalidInputsBeforeCreatingAJobOrPuttingAnObject() {
-        var service = service((key, path, type, size) -> fail("unexpected PUT"));
+        var service = service((key, path, type, size, checksum) -> fail("unexpected PUT"));
         assertInvalidInput(
             () -> service.upload(null, MediaUsage.PET_PROFILE, "a.png", "image/png", new ByteArrayInputStream(PNG))
         );
@@ -171,7 +181,7 @@ class CreatePreparedUploadServiceIntegrationTest {
     @Test
     @DisplayName("파일명과 크기가 상한이면 기록하고 상한을 넘으면 저장 전에 거부한다")
     void enforcesFilenameAndSizeLimitsBeforeRecording() {
-        var service = service((key, path, type, size) -> {
+        var service = service((key, path, type, size, checksum) -> {
         });
         String maxName = "🐕".repeat(251) + ".png";
         byte[] maxBytes = Arrays.copyOf(PNG, 10_000_000);
@@ -213,7 +223,7 @@ class CreatePreparedUploadServiceIntegrationTest {
     }
 
     private void assertFilenameRejectedBeforeReading(String filename) {
-        var service = service((key, path, type, size) -> fail("unexpected PUT"));
+        var service = service((key, path, type, size, checksum) -> fail("unexpected PUT"));
         var input = new ByteArrayInputStream(PNG) {
             int reads;
 
@@ -252,7 +262,7 @@ class CreatePreparedUploadServiceIntegrationTest {
     @ParameterizedTest
     @EnumSource(DbFailure.class)
     void neverPutsAfterFailedOrUnconfirmedCommit(DbFailure failure) {
-        var service = service((key, path, type, size) -> fail("unexpected PUT"));
+        var service = service((key, path, type, size, checksum) -> fail("unexpected PUT"));
         var error = new RuntimeException(
             "simulated " + failure,
             new SQLException("write failed", failure == DbFailure.DUPLICATE ? "23000" : "08006")
@@ -272,6 +282,7 @@ class CreatePreparedUploadServiceIntegrationTest {
         assertEquals(jobs.attemptedId, thrown.getJobId());
         assertEquals(failure == DbFailure.COMMIT_RESPONSE_LOST, jobs.findById(thrown.getJobId()).isPresent());
         assertEquals(0, puts);
+        assertTrue(jobs.completed.isEmpty());
         assertFalse(Files.exists(temporary));
     }
 
@@ -279,7 +290,7 @@ class CreatePreparedUploadServiceIntegrationTest {
     @ParameterizedTest
     @EnumSource(value = ErrorCode.class, names = {"UPLOAD_JOB_ID_CONFLICT", "UPLOAD_OBJECT_KEY_CONFLICT"})
     void rollbackFailureKeepsConflictAndPreventsPut(ErrorCode code) {
-        var service = service((key, path, type, size) -> fail("unexpected PUT"));
+        var service = service((key, path, type, size, checksum) -> fail("unexpected PUT"));
         var insertCause = new SQLException("duplicate", "23000", 1062);
         var rollbackCause = new SQLException("rollback connection lost", "08006");
         var rollback = new TransactionSystemException("rollback failed", rollbackCause);
@@ -310,7 +321,7 @@ class CreatePreparedUploadServiceIntegrationTest {
             "STORAGE_REJECTED", "STORAGE_OUTCOME_UNKNOWN"})
     void failedPutLeavesOneTraceablePreparedRecord(StorageFailure failure) {
         var sdkFailure = new RuntimeException("internal SDK details");
-        var service = service((key, path, type, size) -> {
+        var service = service((key, path, type, size, checksum) -> {
             throw new StorageException(failure, key, sdkFailure);
         });
         var thrown = assertThrows(
@@ -332,6 +343,7 @@ class CreatePreparedUploadServiceIntegrationTest {
         assertEquals("PREPARED", job.getStatus());
         assertEquals(1, jobs.created.size());
         assertEquals(1, puts);
+        assertTrue(jobs.completed.isEmpty());
         assertFalse(Files.exists(temporary));
     }
 
@@ -339,7 +351,7 @@ class CreatePreparedUploadServiceIntegrationTest {
     @DisplayName("객체 저장 후 임시 파일 정리가 실패하면 저장 결과와 준비 기록을 보존한다")
     void cleanupFailureRetainsBothTheStoredResultAndTheRecordedJob() {
         failCleanup = true;
-        var service = service((key, path, type, size) -> {
+        var service = service((key, path, type, size, checksum) -> {
         });
         var thrown = assertThrows(
             PreparedUploadException.class,
@@ -360,7 +372,7 @@ class CreatePreparedUploadServiceIntegrationTest {
     void putAndCleanupFailuresPreserveBothCauses() {
         failCleanup = true;
         var sdkFailure = new RuntimeException("internal SDK details");
-        var service = service((key, path, type, size) -> {
+        var service = service((key, path, type, size, checksum) -> {
             throw new StorageException(StorageFailure.STORAGE_OUTCOME_UNKNOWN, key, sdkFailure);
         });
         var thrown = assertThrows(
@@ -397,9 +409,9 @@ class CreatePreparedUploadServiceIntegrationTest {
         };
         return new CreateMediaStorageService(
             new CreateMediaValidationService(new MediaContentSignatureAdapter()),
-            (key, path, type, size) -> {
+            (key, path, type, size, checksum) -> {
                 puts++;
-                storage.createMediaObject(key, path, type, size);
+                storage.createMediaObject(key, path, type, size, checksum);
             },
             temp,
             temp,
@@ -409,6 +421,7 @@ class CreatePreparedUploadServiceIntegrationTest {
 
     static class Jobs implements CreateUploadJobUseCase {
         final List<UploadJob> created = new ArrayList<>();
+        final Map<UUID, Instant> completed = new HashMap<>();
         UUID attemptedId;
         java.util.function.Consumer<UploadJob> onCreate = created::add;
 
@@ -422,7 +435,8 @@ class CreatePreparedUploadServiceIntegrationTest {
                 command.getUpdatedAt(),
                 command.getFileName(),
                 command.getContentType(),
-                command.getFileSizeBytes()
+                command.getFileSizeBytes(),
+                command.getChecksumSha256()
             );
             attemptedId = job.getJobId();
             onCreate.accept(job);
@@ -441,7 +455,11 @@ class CreatePreparedUploadServiceIntegrationTest {
         }
 
         PreparedUploadService(CreateMediaStorageService storage, Jobs jobs, String prefix) {
-            delegate = new CreatePreparedUploadService(storage, jobs, prefix, java.time.Clock.systemUTC());
+            delegate = new CreatePreparedUploadService(storage, jobs, job -> {
+                assertEquals(jobs.findById(job.getJobId()).orElseThrow(), job);
+                assertNull(jobs.completed.put(job.getJobId(), COMPLETED_AT));
+                return Optional.of(COMPLETED_AT);
+            }, prefix, java.time.Clock.systemUTC());
         }
 
         CreatePreparedUploadResult upload(

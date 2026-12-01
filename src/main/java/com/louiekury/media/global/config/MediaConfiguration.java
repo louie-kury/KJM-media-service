@@ -4,12 +4,17 @@ import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapte
 import com.louiekury.media.storage.adapter.out.file.LocalTemporaryMediaFileAdapter;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
+import com.louiekury.media.storage.application.getmediaobjectmetadata.GetMediaObjectMetadataService;
+import com.louiekury.media.storage.application.getmediaobjectmetadata.GetMediaObjectMetadataUseCase;
 import com.louiekury.media.upload.adapter.out.persistence.UploadJobJpaRepository;
 import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceAdapter;
 import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceMapper;
+import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJobService;
+import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJobUseCase;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobService;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
+import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobService;
 import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import java.time.Clock;
@@ -54,6 +59,11 @@ public class MediaConfiguration {
     }
 
     @Bean
+    GetMediaObjectMetadataService mediaObjectMetadataService(S3MediaObjectStorageAdapter storage) {
+        return new GetMediaObjectMetadataService(storage);
+    }
+
+    @Bean
     UploadJobPersistenceMapper uploadJobPersistenceMapper() {
         return new UploadJobPersistenceMapper();
     }
@@ -72,11 +82,26 @@ public class MediaConfiguration {
     }
 
     @Bean
+    CompleteUploadJobService completeUploadJobService(UploadJobPersistenceAdapter jobs) {
+        return new CompleteUploadJobService(jobs, jobs, Clock.systemUTC());
+    }
+
+    @Bean
     CreatePreparedUploadService preparedUploadService(
         CreateMediaStorageUseCase storage,
         CreateUploadJobUseCase jobs,
+        CompleteUploadJobUseCase completion,
         @Value("${media.s3.prefix:}") String keyPrefix
     ) {
-        return new CreatePreparedUploadService(storage, jobs, keyPrefix, Clock.systemUTC());
+        return new CreatePreparedUploadService(storage, jobs, completion, keyPrefix, Clock.systemUTC());
+    }
+
+    @Bean
+    RecoverUploadJobService recoverUploadJobService(
+        UploadJobPersistenceAdapter jobs,
+        GetMediaObjectMetadataUseCase metadata,
+        CompleteUploadJobUseCase completion
+    ) {
+        return new RecoverUploadJobService(jobs, metadata, completion);
     }
 }
