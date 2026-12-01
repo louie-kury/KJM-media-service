@@ -8,10 +8,25 @@ import java.util.Set;
 
 /** 파일의 기본 식별 정보만 검사합니다. 파일 전체의 안전성은 보장하지 않습니다. */
 public class MediaContentSignatureAdapter implements GetMediaContentTypePort {
-    private static final Set<String> IMAGE_BRANDS = Set.of("heic", "heix", "hevc", "hevx", "heim", "heis",
-            "hevm", "hevs", "mif1", "msf1", "avif", "avis");
-    private static final Set<String> MP4_BRANDS = Set.of("isom", "iso2", "iso3", "iso4", "iso5", "iso6",
-            "iso8", "iso9", "mp41", "mp42", "avc1", "M4V ", "MSNV", "dash");
+    private static final Set<String> IMAGE_BRANDS = Set
+        .of("heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1", "avif", "avis");
+    private static final Set<String> MP4_BRANDS = Set
+        .of(
+            "isom",
+            "iso2",
+            "iso3",
+            "iso4",
+            "iso5",
+            "iso6",
+            "iso8",
+            "iso9",
+            "mp41",
+            "mp42",
+            "avc1",
+            "M4V ",
+            "MSNV",
+            "dash"
+        );
 
     @Override
     public Mp4Scanner createMp4Scanner() {
@@ -38,7 +53,7 @@ public class MediaContentSignatureAdapter implements GetMediaContentTypePort {
                             continue;
                         }
                         boxSizeBytes = ((header[0] & 255L) << 24) | ((header[1] & 255L) << 16)
-                                | ((header[2] & 255L) << 8) | (header[3] & 255L);
+                            | ((header[2] & 255L) << 8) | (header[3] & 255L);
                         if (boxSizeBytes == 1) {
                             headerSizeBytes = 16;
                             boxSizeBytes = -1;
@@ -56,7 +71,7 @@ public class MediaContentSignatureAdapter implements GetMediaContentTypePort {
                     }
                     if (boxSizeBytes >= 0 && position == headerSizeBytes) {
                         if (boxSizeBytes < headerSizeBytes + 8 || boxSizeBytes > MediaType.MP4.getMaxBytes()
-                                || (boxSizeBytes - headerSizeBytes - 8) % 4 != 0) {
+                            || (boxSizeBytes - headerSizeBytes - 8) % 4 != 0) {
                             invalid = true;
                         }
                     }
@@ -85,7 +100,8 @@ public class MediaContentSignatureAdapter implements GetMediaContentTypePort {
             @Override
             public Optional<MediaType> result() {
                 return !invalid && boxSizeBytes >= headerSizeBytes + 8 && position >= boxSizeBytes && mp4
-                        ? Optional.of(MediaType.MP4) : Optional.empty();
+                    ? Optional.of(MediaType.MP4)
+                    : Optional.empty();
             }
         };
     }
@@ -102,8 +118,8 @@ public class MediaContentSignatureAdapter implements GetMediaContentTypePort {
             return Optional.of(MediaType.WEBP);
         }
         if (length >= 16 && matches(prefix, 4, "ftyp")) {
-            long boxSizeBytes = ((prefix[0] & 255L) << 24) | ((prefix[1] & 255L) << 16)
-                    | ((prefix[2] & 255L) << 8) | (prefix[3] & 255L);
+            long boxSizeBytes = ((prefix[0] & 255L) << 24) | ((prefix[1] & 255L) << 16) | ((prefix[2] & 255L) << 8)
+                | (prefix[3] & 255L);
             int headerSizeBytes = 8;
             if (boxSizeBytes == 1) {
                 // 상위 비트가 켜진 unsigned 64-bit 길이는 long 및 판별 범위를 초과합니다.

@@ -18,9 +18,19 @@ public class CreatePreparedUploadCommand {
     private final String contentType;
     private final InputStream input;
 
-    public static CreatePreparedUploadCommand of(UUID uploaderId, MediaUsage usage, String fileName,
-            String contentType, InputStream input) {
-        return builder().uploaderId(uploaderId).usage(usage).fileName(fileName)
-                .contentType(contentType).input(input).build();
+    public static CreatePreparedUploadCommand of(
+        UUID uploaderId,
+        MediaUsage usage,
+        String fileName,
+        String contentType,
+        InputStream input
+    ) {
+        return builder()
+            .uploaderId(uploaderId)
+            .usage(usage)
+            .fileName(fileName)
+            .contentType(contentType)
+            .input(input)
+            .build();
     }
 }

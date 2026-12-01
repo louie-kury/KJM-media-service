@@ -38,14 +38,18 @@ public class MediaConfiguration {
 
     @Bean(destroyMethod = "close")
     S3MediaObjectStorageAdapter s3MediaObjectStorage(
-            @Value("${media.s3.bucket}") String bucket,
-            @Value("${media.s3.region}") String region) {
+        @Value("${media.s3.bucket}") String bucket,
+        @Value("${media.s3.region}") String region
+    ) {
         return new S3MediaObjectStorageAdapter(S3Client.builder().region(Region.of(region)), bucket);
     }
 
     @Bean
-    CreateMediaStorageService mediaStorageService(CreateMediaValidationService validator,
-            S3MediaObjectStorageAdapter storage, LocalTemporaryMediaFileAdapter temporaryFiles) {
+    CreateMediaStorageService mediaStorageService(
+        CreateMediaValidationService validator,
+        S3MediaObjectStorageAdapter storage,
+        LocalTemporaryMediaFileAdapter temporaryFiles
+    ) {
         return new CreateMediaStorageService(validator, storage, temporaryFiles, temporaryFiles, temporaryFiles);
     }
 
@@ -55,8 +59,10 @@ public class MediaConfiguration {
     }
 
     @Bean
-    UploadJobPersistenceAdapter uploadJobPersistenceAdapter(UploadJobJpaRepository repository,
-            UploadJobPersistenceMapper mapper) {
+    UploadJobPersistenceAdapter uploadJobPersistenceAdapter(
+        UploadJobJpaRepository repository,
+        UploadJobPersistenceMapper mapper
+    ) {
         return new UploadJobPersistenceAdapter(repository, mapper);
     }
 
@@ -66,8 +72,11 @@ public class MediaConfiguration {
     }
 
     @Bean
-    CreatePreparedUploadService preparedUploadService(CreateMediaStorageUseCase storage, CreateUploadJobUseCase jobs,
-            @Value("${media.s3.prefix:}") String keyPrefix) {
+    CreatePreparedUploadService preparedUploadService(
+        CreateMediaStorageUseCase storage,
+        CreateUploadJobUseCase jobs,
+        @Value("${media.s3.prefix:}") String keyPrefix
+    ) {
         return new CreatePreparedUploadService(storage, jobs, keyPrefix, Clock.systemUTC());
     }
 }

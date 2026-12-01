@@ -17,9 +17,13 @@ public class CreateMediaStorageCommand {
     private final InputStream input;
     private final String key;
 
-    public static CreateMediaStorageCommand of(MediaUsage usage, String fileName, String contentType,
-            InputStream input, String key) {
-        return builder().usage(usage).fileName(fileName).contentType(contentType)
-                .input(input).key(key).build();
+    public static CreateMediaStorageCommand of(
+        MediaUsage usage,
+        String fileName,
+        String contentType,
+        InputStream input,
+        String key
+    ) {
+        return builder().usage(usage).fileName(fileName).contentType(contentType).input(input).key(key).build();
     }
 }

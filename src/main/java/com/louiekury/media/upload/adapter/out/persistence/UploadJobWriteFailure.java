@@ -17,8 +17,8 @@ import org.springframework.transaction.UnexpectedRollbackException;
 final class UploadJobWriteFailure {
     // Connector/J 9.7 appends the query between this marker and two final newlines.
     private static final String QUERY_DIAGNOSTIC = "\n\nQuery being executed when exception was thrown:\n";
-    private static final Pattern DUPLICATE = Pattern.compile(
-            "Duplicate entry '.*' for key '(?:upload_job\\.)?(PRIMARY|uk_upload_job_object_key)'", Pattern.DOTALL);
+    private static final Pattern DUPLICATE = Pattern
+        .compile("Duplicate entry '.*' for key '(?:upload_job\\.)?(PRIMARY|uk_upload_job_object_key)'", Pattern.DOTALL);
 
     private UploadJobWriteFailure() {
     }
@@ -31,7 +31,8 @@ final class UploadJobWriteFailure {
                         Matcher key = serverDuplicateDiagnostic(sql.getMessage());
                         if (key.matches()) {
                             ErrorCode code = "PRIMARY".equals(key.group(1))
-                                    ? ErrorCode.UPLOAD_JOB_ID_CONFLICT : ErrorCode.UPLOAD_OBJECT_KEY_CONFLICT;
+                                ? ErrorCode.UPLOAD_JOB_ID_CONFLICT
+                                : ErrorCode.UPLOAD_OBJECT_KEY_CONFLICT;
                             return new BusinessException(code, failure);
                         }
                     }
@@ -75,9 +76,9 @@ final class UploadJobWriteFailure {
         if (failure instanceof HeuristicCompletionException heuristic) {
             return switch (heuristic.getOutcomeState()) {
                 case HeuristicCompletionException.STATE_ROLLED_BACK ->
-                        new BusinessException(ErrorCode.UPLOAD_JOB_WRITE_FAILED, failure);
+                    new BusinessException(ErrorCode.UPLOAD_JOB_WRITE_FAILED, failure);
                 case HeuristicCompletionException.STATE_UNKNOWN, HeuristicCompletionException.STATE_MIXED ->
-                        new BusinessException(ErrorCode.UPLOAD_JOB_COMMIT_OUTCOME_UNKNOWN, failure);
+                    new BusinessException(ErrorCode.UPLOAD_JOB_COMMIT_OUTCOME_UNKNOWN, failure);
                 default -> failure;
             };
         }
@@ -85,7 +86,7 @@ final class UploadJobWriteFailure {
             if (cause instanceof SQLException sql) {
                 String state = sql.getSQLState();
                 if (sql instanceof SQLRecoverableException || sql instanceof SQLTimeoutException
-                        || (state != null && state.startsWith("08"))) {
+                    || (state != null && state.startsWith("08"))) {
                     return new BusinessException(ErrorCode.UPLOAD_JOB_COMMIT_OUTCOME_UNKNOWN, failure);
                 }
                 if ("40001".equals(state)) {

@@ -1,2 +1,3 @@
 package com.louiekury.media.storage.application.fixture;
-public class PublicResult {}
+public class PublicResult {
+}

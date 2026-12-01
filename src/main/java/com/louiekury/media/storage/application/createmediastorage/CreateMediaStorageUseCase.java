@@ -6,6 +6,8 @@ import java.util.function.Consumer;
 public interface CreateMediaStorageUseCase {
     CreateMediaStorageResult createMediaStorage(CreateMediaStorageCommand command);
 
-    CreateMediaStorageResult createMediaStorage(CreateMediaStorageCommand command,
-            Consumer<CreateMediaValidationResult> beforePut);
+    CreateMediaStorageResult createMediaStorage(
+        CreateMediaStorageCommand command,
+        Consumer<CreateMediaValidationResult> beforePut
+    );
 }

@@ -18,9 +18,19 @@ public class CreateMediaValidationCommand {
     private final InputStream input;
     private final OutputStream stagedOutput;
 
-    public static CreateMediaValidationCommand of(MediaUsage usage, String fileName, String contentType,
-            InputStream input, OutputStream stagedOutput) {
-        return builder().usage(usage).fileName(fileName).contentType(contentType)
-                .input(input).stagedOutput(stagedOutput).build();
+    public static CreateMediaValidationCommand of(
+        MediaUsage usage,
+        String fileName,
+        String contentType,
+        InputStream input,
+        OutputStream stagedOutput
+    ) {
+        return builder()
+            .usage(usage)
+            .fileName(fileName)
+            .contentType(contentType)
+            .input(input)
+            .stagedOutput(stagedOutput)
+            .build();
     }
 }

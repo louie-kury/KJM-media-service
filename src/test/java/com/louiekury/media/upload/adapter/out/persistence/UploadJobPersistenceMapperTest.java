@@ -31,7 +31,17 @@ class UploadJobPersistenceMapperTest {
 
     private UploadJobJpaEntity entity(byte[] key) {
         var time = LocalDateTime.of(2026, 12, 1, 0, 0);
-        return new UploadJobJpaEntity(new byte[16], key, new byte[16], "PET_PROFILE", "PREPARED",
-                time, time, null, null, null);
+        return new UploadJobJpaEntity(
+            new byte[16],
+            key,
+            new byte[16],
+            "PET_PROFILE",
+            "PREPARED",
+            time,
+            time,
+            null,
+            null,
+            null
+        );
     }
 }

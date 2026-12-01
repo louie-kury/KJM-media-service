@@ -22,8 +22,12 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
     private final String keyPrefix;
     private final Clock clock;
 
-    public CreatePreparedUploadService(CreateMediaStorageUseCase storage, CreateUploadJobUseCase jobs,
-            String keyPrefix, Clock clock) {
+    public CreatePreparedUploadService(
+        CreateMediaStorageUseCase storage,
+        CreateUploadJobUseCase jobs,
+        String keyPrefix,
+        Clock clock
+    ) {
         this.storage = Objects.requireNonNull(storage);
         this.jobs = Objects.requireNonNull(jobs);
         this.clock = Objects.requireNonNull(clock);
@@ -49,16 +53,41 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
         String key = keyPrefix + UUID.randomUUID();
         var attempt = new PreparationAttempt();
         try {
-            CreateMediaStorageCommand storageCommand = CreateMediaStorageCommand.of(command.getUsage(),
-                    command.getFileName(), command.getContentType(), command.getInput(), key);
+            CreateMediaStorageCommand storageCommand = CreateMediaStorageCommand
+                .of(command.getUsage(), command.getFileName(), command.getContentType(), command.getInput(), key);
             CreateMediaStorageResult stored = storage.createMediaStorage(storageCommand, validated -> {
                 Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
                 UUID jobId = UUID.randomUUID();
                 String contentType = validated.getType().getMimeType();
-                UploadJobValidator.validate(new UploadJob(jobId, key, command.getUploaderId(),
-                        command.getUsage(), now, now, command.getFileName(), contentType, validated.getSizeBytes()));
-                attempt.record(CreateUploadJobCommand.of(jobId, key, command.getUploaderId(),
-                        command.getUsage(), now, now, command.getFileName(), contentType, validated.getSizeBytes()));
+                UploadJobValidator
+                    .validate(
+                        new UploadJob(
+                            jobId,
+                            key,
+                            command.getUploaderId(),
+                            command.getUsage(),
+                            now,
+                            now,
+                            command.getFileName(),
+                            contentType,
+                            validated.getSizeBytes()
+                        )
+                    );
+                attempt
+                    .record(
+                        CreateUploadJobCommand
+                            .of(
+                                jobId,
+                                key,
+                                command.getUploaderId(),
+                                command.getUsage(),
+                                now,
+                                now,
+                                command.getFileName(),
+                                contentType,
+                                validated.getSizeBytes()
+                            )
+                    );
             });
             return CreatePreparedUploadResult.of(attempt.jobId, stored);
         } catch (RuntimeException failure) {

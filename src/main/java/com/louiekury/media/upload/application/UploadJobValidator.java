@@ -28,9 +28,8 @@ public final class UploadJobValidator {
         validateTime(job.getUpdatedAt());
         if (job.getFileName() != null || job.getContentType() != null || job.getFileSizeBytes() != null) {
             validateFileName(job.getFileName());
-            if (job.getContentType() == null || job.getContentType().isBlank()
-                    || job.getContentType().length() > 100
-                    || job.getFileSizeBytes() == null || job.getFileSizeBytes() <= 0) {
+            if (job.getContentType() == null || job.getContentType().isBlank() || job.getContentType().length() > 100
+                || job.getFileSizeBytes() == null || job.getFileSizeBytes() <= 0) {
                 throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "invalid upload file metadata");
             }
         }
@@ -39,15 +38,15 @@ public final class UploadJobValidator {
     public static void validateObjectKey(String objectKey) {
         requireInput(objectKey, "objectKey");
         if (objectKey.isBlank() || objectKey.getBytes(StandardCharsets.UTF_8).length > 1024
-                || objectKey.codePoints().anyMatch(Character::isISOControl)
-                || !StandardCharsets.UTF_8.newEncoder().canEncode(objectKey)) {
+            || objectKey.codePoints().anyMatch(Character::isISOControl)
+            || !StandardCharsets.UTF_8.newEncoder().canEncode(objectKey)) {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "invalid object key");
         }
     }
 
     public static void validateFileName(String fileName) {
         if (fileName == null || fileName.isBlank() || fileName.codePointCount(0, fileName.length()) > 255
-                || !StandardCharsets.UTF_8.newEncoder().canEncode(fileName)) {
+            || !StandardCharsets.UTF_8.newEncoder().canEncode(fileName)) {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "invalid file name");
         }
     }

@@ -10,7 +10,9 @@ public interface GetMediaContentTypePort {
 
     interface Mp4Scanner {
         void accept(byte[] bytes, int length);
+
         boolean rejected();
+
         Optional<MediaType> result();
     }
 }

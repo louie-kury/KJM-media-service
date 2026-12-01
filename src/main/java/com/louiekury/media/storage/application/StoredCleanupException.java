@@ -6,10 +6,12 @@ import com.louiekury.media.storage.application.createmediastorage.CreateMediaSto
 
 public class StoredCleanupException extends BusinessException {
     private final CreateMediaStorageResult storageResult;
+
     public StoredCleanupException(CreateMediaStorageResult storageResult, Throwable cause) {
         super(ErrorCode.STORED_CLEANUP_FAILED, cause);
         this.storageResult = storageResult;
     }
+
     public CreateMediaStorageResult getStorageResult() {
         return storageResult;
     }
