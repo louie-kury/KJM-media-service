@@ -1,4 +1,4 @@
-package com.louiekury.media.upload;
+package com.louiekury.media.upload.adapter.out.persistence;
 
 import com.louiekury.media.storage.adapter.out.file.LocalTemporaryMediaFileAdapter;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
@@ -16,6 +16,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.shared.MediaUsage;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import javax.sql.DataSource;
 import java.io.ByteArrayInputStream;
@@ -32,8 +33,10 @@ import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Run explicitly against an isolated, empty test database; never against application data. */
-class UploadJobMySqlTest {
-    @Test void migrationPersistenceUniquenessAndConcurrency() throws Exception {
+class UploadJobMySqlIntegrationTest {
+    @Test
+    @DisplayName("기존 행을 마이그레이션하면 메타데이터와 조회 순서를 보존하고 동시 생성 시 중복을 거부한다")
+    void migrationPersistenceUniquenessAndConcurrency() throws Exception {
         String url = required("MEDIA_TEST_JDBC_URL");
         String user = required("MEDIA_TEST_DB_USER");
         String password = required("MEDIA_TEST_DB_PASSWORD");
@@ -236,7 +239,19 @@ class UploadJobMySqlTest {
         String query = matcher.group(2) == null ? "" : matcher.group(2);
         return matcher.group(1) + "/" + database + query;
     }
-    record TestDataSource(String url, String user, String password, String catalog) implements DataSource {
+    static final class TestDataSource implements DataSource {
+        private final String url;
+        private final String user;
+        private final String password;
+        private final String catalog;
+
+        TestDataSource(String url, String user, String password, String catalog) {
+            this.url = url;
+            this.user = user;
+            this.password = password;
+            this.catalog = catalog;
+        }
+
         public Connection getConnection() throws SQLException { return getConnection(user, password); }
         public Connection getConnection(String u, String p) throws SQLException {
             Connection connection = DriverManager.getConnection(url, u, p);

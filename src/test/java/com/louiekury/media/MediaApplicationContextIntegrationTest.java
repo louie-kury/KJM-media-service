@@ -13,13 +13,15 @@ import com.louiekury.media.upload.application.createpreparedupload.CreatePrepare
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import com.zaxxer.hikari.HikariDataSource;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 
-class MediaApplicationContextTest {
+class MediaApplicationContextIntegrationTest {
     @Test
+    @DisplayName("컨텍스트를 시작하면 업로드 구성 요소가 연결되고 종료하면 데이터 소스가 닫힌다")
     void startsWithConfiguredComponentsAndClosesDataSource() {
         HikariDataSource dataSource;
         try (ConfigurableApplicationContext context = new SpringApplicationBuilder(MediaApplication.class)

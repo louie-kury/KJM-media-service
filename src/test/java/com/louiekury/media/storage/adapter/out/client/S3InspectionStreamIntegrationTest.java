@@ -1,6 +1,5 @@
-package com.louiekury.media.storage;
+package com.louiekury.media.storage.adapter.out.client;
 
-import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import java.io.IOException;
@@ -29,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-class S3InspectionStreamTest {
+class S3InspectionStreamIntegrationTest {
     @Test
     @DisplayName("객체 확인용 GET은 본문을 읽지 않고 응답을 중단한다")
     void abortsGetResponseWithoutReadingItsBody() {

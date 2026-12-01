@@ -1,11 +1,11 @@
-package com.louiekury.media.validation;
+package com.louiekury.media.validation.application.createmediavalidation;
 
 import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
 import com.louiekury.media.validation.application.service.MediaValidationException;
-import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.validation.domain.ValidationFailure;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -16,14 +16,16 @@ import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class MediaValidationServiceTest {
+class CreateMediaValidationIntegrationTest {
     private final CreateMediaValidationService service = new CreateMediaValidationService(new MediaContentSignatureAdapter());
     private static final byte[] JPEG = {(byte) 0xff, (byte) 0xd8, (byte) 0xff, 0};
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     private static final byte[] WEBP = {'R', 'I', 'F', 'F', 8, 0, 0, 0, 'W', 'E', 'B', 'P'};
     private static final byte[] MP4 = {0, 0, 0, 20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0, 'i', 's', 'o', 'm'};
 
-    @Test void acceptsImagesForEveryUsageAndMp4ForPost() {
+    @Test
+    @DisplayName("이미지는 모든 용도에서 허용하고 MP4는 게시글 첨부에서만 허용한다")
+    void acceptsImagesForEveryUsageAndMp4ForPost() {
         for (MediaUsage usage : MediaUsage.values()) {
             valid(usage, "a.jpg", "image/jpeg", JPEG, MediaType.JPEG);
             valid(usage, "a.png", "image/png", PNG, MediaType.PNG);
@@ -35,7 +37,9 @@ class MediaValidationServiceTest {
         }
     }
 
-    @Test void acceptsExactLimitsAndRejectsOneExtraByte() {
+    @Test
+    @DisplayName("파일 크기가 유형별 상한이면 허용하고 한 바이트 초과하면 거부한다")
+    void acceptsExactLimitsAndRejectsOneExtraByte() {
         for (Object[] sample : new Object[][] {
                 {"a.jpg", "image/jpeg", JPEG, 10_000_000L},
                 {"a.png", "image/png", PNG, 10_000_000L},
@@ -51,7 +55,9 @@ class MediaValidationServiceTest {
         }
     }
 
-    @Test void rejectsEmptyTruncatedUnknownAndConflictingInputs() {
+    @Test
+    @DisplayName("용도와 유형이 유효하지 않거나 내용이 비었거나 불일치하면 해당 검증 오류를 전달한다")
+    void rejectsEmptyTruncatedUnknownAndConflictingInputs() {
         failure(ValidationFailure.UNSUPPORTED_USAGE, null, "a.jpg", "image/jpeg", JPEG);
         failure(ValidationFailure.UNSUPPORTED_TYPE, MediaUsage.POST_ATTACHMENT, "a.gif", "image/gif", JPEG);
         failure(ValidationFailure.UNSUPPORTED_TYPE, MediaUsage.POST_ATTACHMENT, "a.jpg", "image/jpeg; invalid", JPEG);
@@ -62,7 +68,9 @@ class MediaValidationServiceTest {
         failure(ValidationFailure.UNKNOWN_CONTENT, MediaUsage.POST_ATTACHMENT, "a.mp4", "video/mp4", Arrays.copyOf(MP4, 16));
     }
 
-    @Test void handlesFragmentedAndZeroLengthReads() {
+    @Test
+    @DisplayName("입력이 조각나거나 한 번에 읽은 바이트가 없어도 전체 파일을 검증한다")
+    void handlesFragmentedAndZeroLengthReads() {
         InputStream in = new ByteArrayInputStream(PNG) {
             private boolean first = true;
             @Override public synchronized int read(byte[] b, int off, int len) {
@@ -76,7 +84,9 @@ class MediaValidationServiceTest {
         assertArrayEquals(PNG, out.toByteArray());
     }
 
-    @Test void distinguishesReadAndWriteFailures() {
+    @Test
+    @DisplayName("입력 읽기 실패와 임시 출력 쓰기 실패를 구분한다")
+    void distinguishesReadAndWriteFailures() {
         InputStream broken = new InputStream() { @Override public int read() throws IOException { throw new IOException("read"); } };
         var read = assertThrows(MediaValidationException.class, () -> service.createMediaValidation(MediaUsage.POST_ATTACHMENT,
                 "a.jpg", "image/jpeg", broken, OutputStream.nullOutputStream()));
@@ -87,7 +97,9 @@ class MediaValidationServiceTest {
         assertEquals(ValidationFailure.WRITE_ERROR, write.getReason());
     }
 
-    @Test void acceptsMp4WithFileTypeBoxLargerThanReadBuffer() {
+    @Test
+    @DisplayName("MP4 파일 유형 박스가 읽기 버퍼보다 커도 검증에 성공한다")
+    void acceptsMp4WithFileTypeBoxLargerThanReadBuffer() {
         byte[] box = new byte[4100];
         System.arraycopy(MP4, 0, box, 0, MP4.length);
         box[0] = 0; box[1] = 0; box[2] = 16; box[3] = 4;
@@ -96,22 +108,30 @@ class MediaValidationServiceTest {
 
     private static final byte[] AUDIO_MP4 = {0, 0, 0, 20, 'f', 't', 'y', 'p', 'M', '4', 'A', ' ', 0, 0, 0, 0, 'm', 'p', '4', '2'};
 
-    @Test void rejectsAudioMajorBrandInDirectDetection() {
+    @Test
+    @DisplayName("오디오 주 브랜드는 직접 판별할 때 MP4로 인식하지 않는다")
+    void rejectsAudioMajorBrandInDirectDetection() {
         var detector = new MediaContentSignatureAdapter();
         assertNull(detector.getMediaContentType(AUDIO_MP4, AUDIO_MP4.length));
     }
 
-    @Test void rejectsAudioMajorBrandInFragmentedScanner() {
+    @Test
+    @DisplayName("오디오 주 브랜드를 나누어 전달해도 MP4로 인식하지 않는다")
+    void rejectsAudioMajorBrandInFragmentedScanner() {
         var scanner = new MediaContentSignatureAdapter().createMp4Scanner();
         for (byte value : AUDIO_MP4) scanner.accept(new byte[] {value}, 1);
         assertNull(scanner.result());
     }
 
-    @Test void rejectsAudioMajorBrandInService() {
+    @Test
+    @DisplayName("오디오 주 브랜드를 가진 파일은 동영상 업로드로 허용하지 않는다")
+    void rejectsAudioMajorBrandInService() {
         failure(ValidationFailure.UNKNOWN_CONTENT, MediaUsage.POST_ATTACHMENT, "audio.mp4", "video/mp4", AUDIO_MP4);
     }
 
-    @Test void rejectsInvalidFileTypeBoxWithoutReadingOrWritingWholeFile() {
+    @Test
+    @DisplayName("파일 유형 박스가 잘못되면 전체 파일을 읽거나 쓰기 전에 거부한다")
+    void rejectsInvalidFileTypeBoxWithoutReadingOrWritingWholeFile() {
         for (byte[] invalid : new byte[][] {
                 {0, 0, 0, 12, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0},
                 {0, 0, 0, 20, 'n', 'o', 'p', 'e', 'i', 's', 'o', 'm', 0, 0, 0, 0}}) {
@@ -139,7 +159,9 @@ class MediaValidationServiceTest {
         assertTrue(written[0] <= 4096, "잘못된 파일 전체를 임시 출력에 기록하면 안 됩니다");
     }
 
-    @Test void rejectsTruncatedLargeFileTypeBoxAndImageBrandBeyondReadBuffer() {
+    @Test
+    @DisplayName("큰 파일 유형 박스가 잘렸거나 버퍼 이후에 이미지 브랜드가 있으면 거부한다")
+    void rejectsTruncatedLargeFileTypeBoxAndImageBrandBeyondReadBuffer() {
         byte[] box = new byte[4100];
         System.arraycopy(MP4, 0, box, 0, MP4.length);
         box[2] = 16; box[3] = 4;
@@ -148,15 +170,21 @@ class MediaValidationServiceTest {
         failure(ValidationFailure.UNKNOWN_CONTENT, MediaUsage.POST_ATTACHMENT, "a.mp4", "video/mp4", box);
     }
 
-    @Test void rejectsOversizeDeclaredNormalFileTypeBoxEarly() {
+    @Test
+    @DisplayName("일반 파일 유형 박스의 선언 크기가 상한을 초과하면 일찍 거부한다")
+    void rejectsOversizeDeclaredNormalFileTypeBoxEarly() {
         assertOversizeFileTypeBoxRejectedEarly(false);
     }
 
-    @Test void rejectsOversizeDeclaredExtendedFileTypeBoxEarlyWithFragmentedHeader() {
+    @Test
+    @DisplayName("확장 헤더를 나누어 읽어도 선언 크기가 상한을 초과하면 일찍 거부한다")
+    void rejectsOversizeDeclaredExtendedFileTypeBoxEarlyWithFragmentedHeader() {
         assertOversizeFileTypeBoxRejectedEarly(true);
     }
 
-    @Test void acceptsFileTypeBoxAtVideoSizeLimit() {
+    @Test
+    @DisplayName("파일 유형 박스가 동영상 크기 상한과 같으면 허용한다")
+    void acceptsFileTypeBoxAtVideoSizeLimit() {
         for (boolean extended : new boolean[] {false, true}) {
             var result = service.createMediaValidation(MediaUsage.POST_ATTACHMENT, "a.mp4", "video/mp4",
                     sized(fileTypeBox(100_000_000L, extended), 100_000_000L), OutputStream.nullOutputStream());
@@ -193,7 +221,9 @@ class MediaValidationServiceTest {
         return bytes.array();
     }
 
-    @Test void rejectsOversizeAfterWritingPartialTemporaryOutput() {
+    @Test
+    @DisplayName("일부 바이트를 임시 출력한 뒤 크기를 초과하면 크기 오류를 전달한다")
+    void rejectsOversizeAfterWritingPartialTemporaryOutput() {
         var out = new ByteArrayOutputStream();
         var ex = assertThrows(MediaValidationException.class, () -> service.createMediaValidation(MediaUsage.POST_ATTACHMENT,
                 "a.jpg", "image/jpeg", sized(JPEG, 10_000_001), out));
@@ -201,7 +231,9 @@ class MediaValidationServiceTest {
         assertTrue(out.size() > 0, "실패해도 임시 출력이 존재하므로 호출자가 폐기해야 합니다");
     }
 
-    @Test void rejectsReadFailureAfterWritingPartialTemporaryOutput() {
+    @Test
+    @DisplayName("일부 바이트를 임시 출력한 뒤 입력이 끊기면 읽기 오류를 전달한다")
+    void rejectsReadFailureAfterWritingPartialTemporaryOutput() {
         InputStream broken = new InputStream() {
             private final InputStream first = sized(JPEG, 4096);
             @Override public int read() throws IOException { int value = first.read(); if (value < 0) throw new IOException("read"); return value; }
@@ -216,7 +248,9 @@ class MediaValidationServiceTest {
         assertTrue(out.size() > 0, "실패해도 임시 출력이 존재하므로 호출자가 폐기해야 합니다");
     }
 
-    @Test void rejectsWriteFailureAfterWritingPartialTemporaryOutput() {
+    @Test
+    @DisplayName("일부 바이트를 임시 출력한 뒤 출력이 실패하면 쓰기 오류를 전달한다")
+    void rejectsWriteFailureAfterWritingPartialTemporaryOutput() {
         var out = new ByteArrayOutputStream();
         OutputStream broken = new OutputStream() {
             @Override public void write(int b) throws IOException { throw new IOException("write"); }
@@ -231,7 +265,9 @@ class MediaValidationServiceTest {
         assertTrue(out.size() > 0, "실패해도 임시 출력이 존재하므로 호출자가 폐기해야 합니다");
     }
 
-    @Test void exampleCallerDiscardsFailureAndPromotesOnlySuccess(@TempDir Path directory) throws IOException {
+    @Test
+    @DisplayName("검증 실패 시 호출자가 임시 파일을 폐기하고 성공한 파일만 완료 처리한다")
+    void exampleCallerDiscardsFailureAndPromotesOnlySuccess(@TempDir Path directory) throws IOException {
         Path temporary = directory.resolve("upload.tmp");
         Path completed = directory.resolve("upload.jpg");
         assertThrows(MediaValidationException.class, () -> exampleCaller(temporary, completed, sized(JPEG, 10_000_001)));

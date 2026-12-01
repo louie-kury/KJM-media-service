@@ -1,9 +1,9 @@
-package com.louiekury.media.storage;
+package com.louiekury.media.storage.adapter.out.client;
 
-import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -17,8 +17,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class S3ObjectInspectionTest {
-    @Test void headReturnsMetadataWithoutReadingBody() throws Exception {
+class S3ObjectInspectionIntegrationTest {
+    @Test
+    @DisplayName("HEAD가 성공하면 응답 본문을 읽지 않고 메타데이터를 반환한다")
+    void headReturnsMetadataWithoutReadingBody() throws Exception {
         var requests = new AtomicInteger();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
@@ -40,7 +42,9 @@ class S3ObjectInspectionTest {
         } finally { server.stop(0); }
     }
 
-    @Test void head404RequiresExplicitNoSuchKeyFromGet() throws Exception {
+    @Test
+    @DisplayName("HEAD가 404이면 GET의 명시적인 NoSuchKey 응답으로 부재를 확인한다")
+    void head404RequiresExplicitNoSuchKeyFromGet() throws Exception {
         for (String code : new String[] {"NoSuchKey", "NoSuchBucket", "Unknown"}) {
             var requests = new AtomicInteger();
             var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -68,7 +72,9 @@ class S3ObjectInspectionTest {
         }
     }
 
-    @Test void rejectsInvalidKeyWithoutCallingS3() throws Exception {
+    @Test
+    @DisplayName("객체 키가 유효하지 않으면 S3 호출 없이 거부한다")
+    void rejectsInvalidKeyWithoutCallingS3() throws Exception {
         var requests = new AtomicInteger();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> { requests.incrementAndGet(); exchange.close(); });
@@ -80,7 +86,9 @@ class S3ObjectInspectionTest {
         } finally { server.stop(0); }
     }
 
-    @Test void zeroLengthAndChecksumTypesArePreserved() throws Exception {
+    @Test
+    @DisplayName("객체 크기가 0이어도 길이와 체크섬 종류를 보존한다")
+    void zeroLengthAndChecksumTypesArePreserved() throws Exception {
         for (String type : new String[] {"FULL_OBJECT", "COMPOSITE"}) {
             var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/", exchange -> {
@@ -101,7 +109,9 @@ class S3ObjectInspectionTest {
         }
     }
 
-    @Test void headErrorsRemainFailures() throws Exception {
+    @Test
+    @DisplayName("HEAD가 권한 또는 서버 오류를 반환하면 조회 실패로 처리한다")
+    void headErrorsRemainFailures() throws Exception {
         for (int status : new int[] {403, 500}) {
             var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/", exchange -> {
@@ -116,7 +126,9 @@ class S3ObjectInspectionTest {
         }
     }
 
-    @Test void getSuccessAfterHead404ReturnsObservedMetadata() throws Exception {
+    @Test
+    @DisplayName("HEAD가 404여도 GET이 성공하면 관찰한 메타데이터를 반환한다")
+    void getSuccessAfterHead404ReturnsObservedMetadata() throws Exception {
         var requests = new AtomicInteger();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {

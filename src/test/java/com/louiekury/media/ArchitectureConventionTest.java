@@ -11,6 +11,7 @@ import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchRule;
 import java.util.List;
 import java.util.Set;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 class ArchitectureConventionTest {
@@ -20,6 +21,7 @@ class ArchitectureConventionTest {
             .importPackages("com.louiekury.media");
 
     @Test
+    @DisplayName("프로덕션 클래스를 검사하면 record 선언이 없다")
     void productionClassesMustNotUseRecords() {
         List<String> violations = recordViolations(classes);
         assertTrue(violations.isEmpty(), "record 금지 위반: " + violations);
@@ -33,6 +35,7 @@ class ArchitectureConventionTest {
     }
 
     @Test
+    @DisplayName("출력 포트 인터페이스의 이름은 Port로 끝난다")
     void outputPortsMustBeNamedAsPorts() {
         List<String> violations = portNameViolations(classes);
         assertTrue(violations.isEmpty(), "출력 포트 이름 위반: " + violations);
@@ -49,6 +52,7 @@ class ArchitectureConventionTest {
     }
 
     @Test
+    @DisplayName("애플리케이션은 다른 모듈의 서비스 구현체에 직접 의존하지 않는다")
     void applicationMustNotDependOnAnotherModuleServiceImplementation() {
         List<String> violations = crossModuleServiceViolations(classes);
         assertTrue(violations.isEmpty(), "다른 모듈 서비스 구현체 의존: " + violations);
@@ -67,6 +71,7 @@ class ArchitectureConventionTest {
     }
 
     @Test
+    @DisplayName("업무 모듈은 다른 모듈의 내부 도메인과 어댑터 및 서비스 구현체를 참조하지 않는다")
     void businessModulesMustNotDependOnOtherModulesInternals() {
         List<String> violations = crossModuleInternalViolations(classes);
         assertTrue(violations.isEmpty(), "다른 모듈 내부 구현 의존: " + violations);
@@ -90,6 +95,7 @@ class ArchitectureConventionTest {
     }
 
     @Test
+    @DisplayName("다른 모듈의 내부 구현 참조는 탐지하고 공개 계약 참조는 허용한다")
     void detectsOneWayInternalDependenciesButAllowsPublicContracts() {
         JavaClasses violations = new ClassFileImporter().importClasses(
                 com.louiekury.media.upload.fixture.InvalidDomainDependency.class,
@@ -112,21 +118,25 @@ class ArchitectureConventionTest {
     }
 
     @Test
+    @DisplayName("도메인 클래스는 애플리케이션과 어댑터 및 외부 프레임워크에 의존하지 않는다")
     void domainMustNotDependOnApplicationAdaptersOrFrameworks() {
         domainRule().check(classes);
     }
 
     @Test
+    @DisplayName("애플리케이션 클래스는 어댑터와 AWS SDK에 의존하지 않는다")
     void applicationMustNotDependOnAdaptersOrExternalSdk() {
         applicationRule().check(classes);
     }
 
     @Test
+    @DisplayName("미디어 모듈 사이에는 순환 의존이 없다")
     void mediaModulesMustNotHaveDependencyCycles() {
         moduleCycleRule().check(classes);
     }
 
     @Test
+    @DisplayName("규칙을 위반하는 예제에서 계층과 순환 의존 및 타입 규칙 위반을 모두 탐지한다")
     void rulesDetectDeliberateLayerAndCycleViolations() {
         JavaClasses examples = new ClassFileImporter().importPackages(
                 "com.louiekury.media.fixtureone", "com.louiekury.media.fixturetwo");

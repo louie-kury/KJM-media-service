@@ -1,5 +1,6 @@
-package com.louiekury.media.upload;
+package com.louiekury.media.upload.adapter.out.persistence;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import java.lang.reflect.Proxy;
 import java.sql.*;
@@ -10,33 +11,39 @@ import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UploadJobTestDataSourceTest {
-    @Test void preservesHostPortAndQueryWhenSelectingDatabase() {
+    @Test
+    @DisplayName("테스트 데이터베이스를 지정하면 JDBC 주소의 호스트와 포트와 쿼리를 유지한다")
+    void preservesHostPortAndQueryWhenSelectingDatabase() {
         assertEquals("jdbc:mysql://127.0.0.1:13306/media_test_x",
-                UploadJobMySqlTest.withDatabase("jdbc:mysql://127.0.0.1:13306/", "media_test_x"));
+                UploadJobMySqlIntegrationTest.withDatabase("jdbc:mysql://127.0.0.1:13306/", "media_test_x"));
         assertEquals("jdbc:mysql://localhost:13306/media_test_x?useSSL=false",
-                UploadJobMySqlTest.withDatabase("jdbc:mysql://localhost:13306/mysql?useSSL=false", "media_test_x"));
+                UploadJobMySqlIntegrationTest.withDatabase("jdbc:mysql://localhost:13306/mysql?useSSL=false", "media_test_x"));
         assertEquals("jdbc:mysql://localhost/media_test_x?x=1",
-                UploadJobMySqlTest.withDatabase("jdbc:mysql://localhost?x=1", "media_test_x"));
-        assertThrows(IllegalArgumentException.class, () -> UploadJobMySqlTest.withDatabase("jdbc:fake://host", "x"));
+                UploadJobMySqlIntegrationTest.withDatabase("jdbc:mysql://localhost?x=1", "media_test_x"));
+        assertThrows(IllegalArgumentException.class, () -> UploadJobMySqlIntegrationTest.withDatabase("jdbc:fake://host", "x"));
     }
-    @Test void selectsIsolatedCatalogWithAndWithoutUrlDatabase() throws Exception {
+    @Test
+    @DisplayName("JDBC 주소에 데이터베이스가 지정됐는지와 관계없이 격리 카탈로그를 선택한다")
+    void selectsIsolatedCatalogWithAndWithoutUrlDatabase() throws Exception {
         for (String url : new String[]{"jdbc:fake://localhost:13306", "jdbc:fake://localhost:13306/mysql?x=1"}) {
             var catalog = new AtomicReference<String>();
             Driver driver = driver(catalog, new AtomicBoolean(), false);
             DriverManager.registerDriver(driver);
             try {
-                var ds = new UploadJobMySqlTest.TestDataSource(url, "u", "p", "media_test_example");
+                var ds = new UploadJobMySqlIntegrationTest.TestDataSource(url, "u", "p", "media_test_example");
                 try (Connection ignored = ds.getConnection()) { assertEquals("media_test_example", catalog.get()); }
             } finally { DriverManager.deregisterDriver(driver); }
         }
     }
 
-    @Test void closesConnectionWhenCatalogSelectionFails() throws Exception {
+    @Test
+    @DisplayName("격리 카탈로그를 선택하지 못하면 연결을 닫고 오류를 전달한다")
+    void closesConnectionWhenCatalogSelectionFails() throws Exception {
         var closed = new AtomicBoolean();
         Driver driver = driver(new AtomicReference<>(), closed, true);
         DriverManager.registerDriver(driver);
         try {
-            var ds = new UploadJobMySqlTest.TestDataSource("jdbc:fake://localhost:13306", "u", "p", "media_test_example");
+            var ds = new UploadJobMySqlIntegrationTest.TestDataSource("jdbc:fake://localhost:13306", "u", "p", "media_test_example");
             assertThrows(SQLException.class, ds::getConnection);
             assertTrue(closed.get());
         } finally { DriverManager.deregisterDriver(driver); }

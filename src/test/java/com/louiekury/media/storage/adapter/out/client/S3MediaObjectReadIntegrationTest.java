@@ -1,10 +1,10 @@
-package com.louiekury.media.storage;
+package com.louiekury.media.storage.adapter.out.client;
 
 import com.adobe.testing.s3mock.junit5.S3MockExtension;
-import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -23,12 +23,14 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class S3MediaObjectReadTest {
+class S3MediaObjectReadIntegrationTest {
     @RegisterExtension
     static final S3MockExtension S3 = S3MockExtension.builder().silent()
             .withSecureConnection(false).build();
 
-    @Test void readsDistinctObjectsAndEmptyObject() throws Exception {
+    @Test
+    @DisplayName("서로 다른 키와 빈 객체를 조회하면 각 객체의 바이트를 읽는다")
+    void readsDistinctObjectsAndEmptyObject() throws Exception {
         try (var client = S3.createS3ClientV2();
              var storage = storage(URI.create(S3.getServiceEndpoint()), "read-test-bucket")) {
             client.createBucket(b -> b.bucket("read-test-bucket"));
@@ -45,14 +47,18 @@ class S3MediaObjectReadTest {
         }
     }
 
-    @Test void rejectsInvalidKeys() {
+    @Test
+    @DisplayName("객체 키가 없거나 공백이면 조회를 거부한다")
+    void rejectsInvalidKeys() {
         try (var storage = storage(URI.create("http://127.0.0.1:1"), "bucket")) {
             assertThrows(IllegalArgumentException.class, () -> storage.getMediaObject(null));
             assertThrows(IllegalArgumentException.class, () -> storage.getMediaObject("  "));
         }
     }
 
-    @Test void distinguishesExplicitNoSuchKeyFromOtherErrors() throws Exception {
+    @Test
+    @DisplayName("조회 오류 중 명시적인 NoSuchKey만 객체 부재로 처리한다")
+    void distinguishesExplicitNoSuchKeyFromOtherErrors() throws Exception {
         for (String[] sample : new String[][] {
                 {"404", "NoSuchKey", "OBJECT_NOT_FOUND"},
                 {"404", "NoSuchBucket", "STORAGE_READ_ERROR"},
@@ -76,7 +82,9 @@ class S3MediaObjectReadTest {
         }
     }
 
-    @Test void connectionFailureIsNotReportedAsMissing() throws Exception {
+    @Test
+    @DisplayName("연결에 실패하면 객체 부재 대신 읽기 오류를 반환한다")
+    void connectionFailureIsNotReportedAsMissing() throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         server.stop(0);
@@ -86,7 +94,9 @@ class S3MediaObjectReadTest {
         }
     }
 
-    @Test void incompleteBodyFailsDuringRead() throws Exception {
+    @Test
+    @DisplayName("응답 본문이 중간에 끊기면 스트림을 읽을 때 실패한다")
+    void incompleteBodyFailsDuringRead() throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             exchange.sendResponseHeaders(200, 100);
@@ -100,7 +110,9 @@ class S3MediaObjectReadTest {
         } finally { server.stop(0); }
     }
 
-    @Test void returnsStreamBeforeLargeResponseCompletesAndCallerCanCloseEarly() throws Exception {
+    @Test
+    @DisplayName("큰 응답이 끝나기 전에 스트림을 반환하고 호출자가 중단할 수 있다")
+    void returnsStreamBeforeLargeResponseCompletesAndCallerCanCloseEarly() throws Exception {
         var releaseBody = new CountDownLatch(1);
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
@@ -138,7 +150,9 @@ class S3MediaObjectReadTest {
         }
     }
 
-    @Test void delayedResponseTimesOutAsStorageError() throws Exception {
+    @Test
+    @DisplayName("응답이 시간 안에 오지 않으면 저장소 읽기 오류를 전달한다")
+    void delayedResponseTimesOutAsStorageError() throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var release = new CountDownLatch(1);
         server.createContext("/", exchange -> {
@@ -157,7 +171,9 @@ class S3MediaObjectReadTest {
         } finally { release.countDown(); server.stop(0); }
     }
 
-    @Test void closeDoesNotWaitForStalledBodyAndReleasesConnection() throws Exception {
+    @Test
+    @DisplayName("응답 본문이 멈춰도 스트림을 닫으면 연결을 해제한다")
+    void closeDoesNotWaitForStalledBodyAndReleasesConnection() throws Exception {
         var release = new CountDownLatch(1);
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var serverThreads = Executors.newCachedThreadPool();

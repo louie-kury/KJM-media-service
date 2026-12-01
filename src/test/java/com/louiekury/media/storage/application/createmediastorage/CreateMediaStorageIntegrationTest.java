@@ -1,6 +1,5 @@
-package com.louiekury.media.storage;
+package com.louiekury.media.storage.application.createmediastorage;
 
-import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.StoredCleanupException;
@@ -12,6 +11,7 @@ import com.louiekury.media.validation.application.service.MediaValidationExcepti
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.shared.MediaUsage;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -20,11 +20,13 @@ import java.nio.file.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
-class MediaStorageServiceTest {
+class CreateMediaStorageIntegrationTest {
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     @TempDir Path directory;
 
-    @Test void storesOnlyAfterValidationAndCleansTemporaryFile() {
+    @Test
+    @DisplayName("검증된 파일만 저장하고 임시 파일을 삭제한다")
+    void storesOnlyAfterValidationAndCleansTemporaryFile() {
         var temp = new TemporaryFiles();
         var service = new CreateMediaStorageService(validator(), (key, path, type, size) -> {
             assertEquals("fresh-key", key);
@@ -40,7 +42,9 @@ class MediaStorageServiceTest {
         assertFalse(Files.exists(temp.path));
     }
 
-    @Test void rejectsEmptyAndMismatchedFilesWithoutStorageRequest() {
+    @Test
+    @DisplayName("빈 파일과 유형이 다른 파일은 저장 요청 없이 거부한다")
+    void rejectsEmptyAndMismatchedFilesWithoutStorageRequest() {
         for (byte[] bytes : new byte[][] {new byte[0], {1, 2, 3}}) {
             var temp = new TemporaryFiles();
             var calls = new AtomicInteger();
@@ -52,7 +56,9 @@ class MediaStorageServiceTest {
         }
     }
 
-    @Test void storageFailureStillCleansUpAndPreservesFailure() {
+    @Test
+    @DisplayName("저장에 실패하면 임시 파일을 삭제하고 원래 실패를 전달한다")
+    void storageFailureStillCleansUpAndPreservesFailure() {
         for (StorageFailure failure : new StorageFailure[] {StorageFailure.KEY_CONFLICT,
                 StorageFailure.STORAGE_REJECTED, StorageFailure.STORAGE_OUTCOME_UNKNOWN}) {
             var temp = new TemporaryFiles();
@@ -70,7 +76,9 @@ class MediaStorageServiceTest {
         }
     }
 
-    @Test void reportsStoredResultWhenCleanupFails() {
+    @Test
+    @DisplayName("저장 후 임시 파일 삭제에 실패하면 저장 결과를 전달한다")
+    void reportsStoredResultWhenCleanupFails() {
         var temp = new TemporaryFiles();
         temp.failDelete = true;
         var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> {}, temp, temp, temp);
@@ -80,7 +88,9 @@ class MediaStorageServiceTest {
         assertEquals(PNG.length, error.getStoredObject().getSize());
     }
 
-    @Test void preservesValidationFailureWhenCleanupAlsoFails() {
+    @Test
+    @DisplayName("검증과 정리가 함께 실패하면 검증 실패를 보존한다")
+    void preservesValidationFailureWhenCleanupAlsoFails() {
         var temp = new TemporaryFiles();
         temp.failDelete = true;
         var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> fail("unexpected PUT"), temp, temp, temp);
@@ -89,7 +99,9 @@ class MediaStorageServiceTest {
         assertTrue(error.getSuppressed().length > 0);
     }
 
-    @Test void closeFailurePreventsStorageAndStillCleansUp() {
+    @Test
+    @DisplayName("임시 출력 닫기에 실패하면 저장 요청 없이 임시 파일을 삭제한다")
+    void closeFailurePreventsStorageAndStillCleansUp() {
         var temp = new TemporaryFiles();
         temp.failClose = true;
         var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> fail("unexpected PUT"), temp, temp, temp);
@@ -98,7 +110,9 @@ class MediaStorageServiceTest {
         assertFalse(Files.exists(temp.path));
     }
 
-    @Test void temporaryCreateAndWriteFailuresPreventStorage() {
+    @Test
+    @DisplayName("임시 파일 생성이나 쓰기에 실패하면 저장 요청을 보내지 않는다")
+    void temporaryCreateAndWriteFailuresPreventStorage() {
         for (String phase : new String[] {"create", "open", "write"}) {
             var temp = new TemporaryFiles();
             temp.failPhase = phase;
@@ -109,7 +123,9 @@ class MediaStorageServiceTest {
         }
     }
 
-    @Test void exactImageLimitIsStoredButOneByteOverIsRejected() {
+    @Test
+    @DisplayName("이미지 크기가 상한이면 저장하고 한 바이트 초과하면 거부한다")
+    void exactImageLimitIsStoredButOneByteOverIsRejected() {
         for (int extra : new int[] {0, 1}) {
             var temp = new TemporaryFiles();
             var calls = new AtomicInteger();
