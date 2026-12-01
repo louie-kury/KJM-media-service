@@ -1,5 +1,7 @@
 package com.louiekury.media.validation.application.createmediavalidation;
 
+import com.louiekury.media.domain.exception.BusinessException;
+import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.validation.application.port.out.GetMediaContentTypePort;
@@ -20,6 +22,9 @@ public class CreateMediaValidationService implements CreateMediaValidationUseCas
 
     @Override
     public CreateMediaValidationResult createMediaValidation(CreateMediaValidationCommand command) {
+        if (command == null) {
+            throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "command is required");
+        }
         MediaUsage usage = command.getUsage();
         if (usage == null) {
             throw new MediaValidationException(ValidationFailure.UNSUPPORTED_USAGE);

@@ -1,5 +1,8 @@
 package com.louiekury.media.upload.application;
 
+import com.louiekury.media.domain.exception.BusinessException;
+import com.louiekury.media.domain.exception.ErrorCode;
+import org.junit.jupiter.api.function.Executable;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.shared.MediaUsage;
 import org.junit.jupiter.api.DisplayName;
@@ -17,21 +20,25 @@ class UploadJobValidatorTest {
     @DisplayName("객체 키가 UTF-8 최대 길이면 허용하고 길이 초과나 잘못된 문자는 거부한다")
     void acceptsMaximumUtf8KeyAndRejectsOverflowOrInvalidKeys() {
         assertDoesNotThrow(() -> job("가".repeat(341) + "a"));
-        assertThrows(IllegalArgumentException.class, () -> job("가".repeat(342)));
+        assertInvalidInput(() -> job("가".repeat(342)));
         for (String invalid : new String[]{"", "   ", "x\nkey", "x\u0000key"})
-            assertThrows(IllegalArgumentException.class, () -> job(invalid));
-        assertThrows(RuntimeException.class, () -> job(null));
+            assertInvalidInput(() -> job(invalid));
+        assertInvalidInput(() -> job(null));
     }
 
     @Test
     @DisplayName("필수값이 없거나 시각에 마이크로초 미만 값이 있으면 거부한다")
     void rejectsMissingRequiredFieldsAndSubMicrosecondTime() {
-        assertThrows(RuntimeException.class, () -> validated(new UploadJob(null, "key", uploader, MediaUsage.PET_PROFILE, time, time)));
-        assertThrows(RuntimeException.class, () -> validated(new UploadJob(jobId, "key", null, MediaUsage.PET_PROFILE, time, time)));
-        assertThrows(RuntimeException.class, () -> validated(new UploadJob(jobId, "key", uploader, null, time, time)));
-        assertThrows(RuntimeException.class, () -> validated(new UploadJob(jobId, "key", uploader, MediaUsage.PET_PROFILE, null, time)));
-        assertThrows(RuntimeException.class, () -> validated(new UploadJob(jobId, "key", uploader, MediaUsage.PET_PROFILE, time, null)));
-        assertThrows(IllegalArgumentException.class, () -> validated(new UploadJob(jobId, "key", uploader, MediaUsage.PET_PROFILE, time.plusNanos(1), time)));
+        assertInvalidInput(() -> validated(new UploadJob(null, "key", uploader, MediaUsage.PET_PROFILE, time, time)));
+        assertInvalidInput(() -> validated(new UploadJob(jobId, "key", null, MediaUsage.PET_PROFILE, time, time)));
+        assertInvalidInput(() -> validated(new UploadJob(jobId, "key", uploader, null, time, time)));
+        assertInvalidInput(() -> validated(new UploadJob(jobId, "key", uploader, MediaUsage.PET_PROFILE, null, time)));
+        assertInvalidInput(() -> validated(new UploadJob(jobId, "key", uploader, MediaUsage.PET_PROFILE, time, null)));
+        assertInvalidInput(() -> validated(new UploadJob(jobId, "key", uploader, MediaUsage.PET_PROFILE, time.plusNanos(1), time)));
+    }
+
+    private static void assertInvalidInput(Executable action) {
+        assertEquals(ErrorCode.INVALID_UPLOAD_INPUT, assertThrows(BusinessException.class, action).getErrorCode());
     }
 
     private UploadJob validated(UploadJob job) { UploadJobValidator.validate(job); return job; }

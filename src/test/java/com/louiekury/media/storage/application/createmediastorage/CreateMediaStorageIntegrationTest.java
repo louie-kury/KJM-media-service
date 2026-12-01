@@ -1,5 +1,7 @@
 package com.louiekury.media.storage.application.createmediastorage;
 
+import com.louiekury.media.domain.exception.BusinessException;
+import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.StoredCleanupException;
@@ -24,6 +26,17 @@ import static org.junit.jupiter.api.Assertions.*;
 class CreateMediaStorageIntegrationTest {
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     @TempDir Path directory;
+
+    @Test
+    @DisplayName("저장 키가 비어 있으면 임시 파일을 만들기 전에 입력 오류를 반환한다")
+    void rejectsMissingStorageKeyBeforeStaging() {
+        var temp = new TemporaryFiles();
+        var service = new CreateMediaStorageService(validator(), (k, p, t, n) -> fail("unexpected PUT"), temp, temp, temp);
+        var failure = assertThrows(BusinessException.class, () -> service.createMediaStorage(
+                CreateMediaStorageCommand.of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), " ")));
+        assertEquals(ErrorCode.INVALID_UPLOAD_INPUT, failure.getErrorCode());
+        assertNull(temp.path);
+    }
 
     @Test
     @DisplayName("검증된 파일만 저장하고 임시 파일을 삭제한다")
@@ -137,9 +150,11 @@ class CreateMediaStorageIntegrationTest {
         var temp = new TemporaryFiles();
         temp.failClose = true;
         var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> fail("unexpected PUT"), temp, temp, temp);
-        assertThrows(RuntimeException.class,
+        var error = assertThrows(BusinessException.class,
                 () -> service.createMediaStorage(CreateMediaStorageCommand.of(
                         MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key")));
+        assertEquals(ErrorCode.TEMPORARY_FILE_ERROR, error.getErrorCode());
+        assertInstanceOf(IOException.class, error.getCause());
         assertFalse(Files.exists(temp.path));
     }
 
@@ -150,9 +165,12 @@ class CreateMediaStorageIntegrationTest {
             var temp = new TemporaryFiles();
             temp.failPhase = phase;
             var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> fail("unexpected PUT"), temp, temp, temp);
-            assertThrows(RuntimeException.class,
+            var error = assertThrows(BusinessException.class,
                     () -> service.createMediaStorage(CreateMediaStorageCommand.of(
                             MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key")));
+            assertEquals(phase.equals("write") ? ErrorCode.VALIDATION_WRITE_ERROR : ErrorCode.TEMPORARY_FILE_ERROR,
+                    error.getErrorCode());
+            assertInstanceOf(IOException.class, error.getCause());
             if (temp.path != null) assertFalse(Files.exists(temp.path));
         }
     }

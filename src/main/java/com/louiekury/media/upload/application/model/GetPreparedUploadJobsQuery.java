@@ -1,9 +1,10 @@
 package com.louiekury.media.upload.application.model;
 
+import com.louiekury.media.domain.exception.BusinessException;
+import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.upload.application.UploadJobValidator;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.Objects;
 import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
@@ -18,12 +19,14 @@ public class GetPreparedUploadJobsQuery {
     private final UploadJobCursor cursor;
 
     public static GetPreparedUploadJobsQuery of(Instant cutoff, int limit, UploadJobCursor cursor) {
-        Objects.requireNonNull(cutoff, "cutoff");
+        if (cutoff == null) {
+            throw new BusinessException(ErrorCode.INVALID_UPLOAD_QUERY, "cutoff is required");
+        }
         if (limit < 1 || limit > 100) {
-            throw new IllegalArgumentException("limit must be between 1 and 100");
+            throw new BusinessException(ErrorCode.INVALID_UPLOAD_QUERY, "limit must be between 1 and 100");
         }
         Instant truncatedCutoff = cutoff.truncatedTo(ChronoUnit.MICROS);
-        UploadJobValidator.validateTime(truncatedCutoff);
+        UploadJobValidator.validateTime(truncatedCutoff, ErrorCode.INVALID_UPLOAD_QUERY);
         return builder().cutoff(truncatedCutoff).limit(limit).cursor(cursor).build();
     }
 }

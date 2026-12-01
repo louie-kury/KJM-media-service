@@ -1,6 +1,9 @@
 package com.louiekury.media.upload.adapter.out.persistence;
 
 import com.louiekury.media.upload.application.model.GetPreparedUploadJobsQuery;
+import com.louiekury.media.domain.exception.BusinessException;
+import com.louiekury.media.domain.exception.ErrorCode;
+import com.louiekury.media.upload.application.PreparedUploadException;
 import com.louiekury.media.storage.adapter.out.file.LocalTemporaryMediaFileAdapter;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
@@ -86,8 +89,10 @@ class UploadJobMySqlIntegrationTest {
                 statement.execute(new String(migration.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
             }
             String databaseUrl = withDatabase(url, schema);
+            var writeProbe = new UploadJobMySqlWriteProbe(isolated);
             try (ConfigurableApplicationContext context = new SpringApplicationBuilder(MediaApplication.class)
-                    .initializers(UploadJobReadTransactionProbe::installMapper)
+                    .initializers(UploadJobReadTransactionProbe::installMapper,
+                            ctx -> ctx.getBeanFactory().registerSingleton("dataSource", writeProbe))
                     .web(WebApplicationType.NONE)
                     .run("--spring.datasource.url=" + databaseUrl, "--spring.datasource.username=" + user,
                             "--spring.datasource.password=" + password, "--spring.jpa.hibernate.ddl-auto=none",
@@ -110,7 +115,7 @@ class UploadJobMySqlIntegrationTest {
             assertNull(legacy.getFileSizeBytes());
             assertEquals(List.of(legacy), repository.findPreparedBefore(legacy.getUpdatedAt(), 1,
                     UploadJobCursor.of(Instant.parse("2021-01-01T00:00:00Z"), legacyId)));
-            verifyPreparedUpload(context, isolated);
+            verifyPreparedUpload(context, isolated, writeProbe);
             var time = Instant.parse("2026-11-29T12:00:00.123456Z");
             var job = new UploadJob(UUID.randomUUID(), "파일/" + UUID.randomUUID(), UUID.randomUUID(), MediaUsage.PET_PROFILE, time, time);
             assertTrue(repository.findById(job.getJobId()).isEmpty());
@@ -131,27 +136,21 @@ class UploadJobMySqlIntegrationTest {
                 assertEquals(0, result.getInt(1));
             }
             var duplicateId = new UploadJob(job.getJobId(), "different-" + UUID.randomUUID(), job.getUploaderId(), job.getUsage(), time, time);
-            assertDuplicate(() -> repository.create(duplicateId));
+            verifyDeferredFlush(context, duplicateId, writeProbe);
+            assertConflict(() -> repository.create(duplicateId), "UPLOAD_JOB_ID_CONFLICT", "PRIMARY", writeProbe);
             var duplicateKey = new UploadJob(UUID.randomUUID(), job.getObjectKey(), job.getUploaderId(), job.getUsage(), time, time);
-            assertDuplicate(() -> repository.create(duplicateKey));
+            assertConflict(() -> repository.create(duplicateKey), "UPLOAD_OBJECT_KEY_CONFLICT", "uk_upload_job_object_key", writeProbe);
+            assertConflictWhenRollbackAlsoFails(repository, duplicateId, ErrorCode.UPLOAD_JOB_ID_CONFLICT, writeProbe);
+            assertConflictWhenRollbackAlsoFails(repository, duplicateKey, ErrorCode.UPLOAD_OBJECT_KEY_CONFLICT, writeProbe);
+            assertEquals(job, repository.findById(job.getJobId()).orElseThrow());
+            assertTrue(repository.findById(duplicateKey.getJobId()).isEmpty());
             var first = new UploadJob(UUID.randomUUID(), "race", job.getUploaderId(), job.getUsage(), time, time);
             var second = new UploadJob(UUID.randomUUID(), "race", job.getUploaderId(), job.getUsage(), time, time);
-            var start = new CountDownLatch(1);
-            var pool = Executors.newFixedThreadPool(2);
-            try {
-                Callable<SQLException> a = () -> { start.await(); try { repository.create(first); return null; } catch (RuntimeException e) { return sqlCause(e); } };
-                Callable<SQLException> b = () -> { start.await(); try { repository.create(second); return null; } catch (RuntimeException e) { return sqlCause(e); } };
-                var f1 = pool.submit(a); var f2 = pool.submit(b); start.countDown();
-                SQLException result1 = f1.get(15, TimeUnit.SECONDS), result2 = f2.get(15, TimeUnit.SECONDS);
-                assertTrue((result1 == null) ^ (result2 == null), "exactly one writer must succeed");
-                assertEquals(1062, (result1 == null ? result2 : result1).getErrorCode());
-                assertEquals(result1 == null, repository.findById(first.getJobId()).isPresent());
-                assertEquals(result2 == null, repository.findById(second.getJobId()).isPresent());
-                try (Connection c = isolated.getConnection(); PreparedStatement s = c.prepareStatement("SELECT COUNT(*) FROM upload_job WHERE object_key = ?")) {
-                    s.setBytes(1, "race".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    try (ResultSet rows = s.executeQuery()) { assertTrue(rows.next()); assertEquals(1, rows.getInt(1)); }
-                }
-            } finally { pool.shutdownNow(); }
+            verifyRace(repository, first, second, "UPLOAD_OBJECT_KEY_CONFLICT", writeProbe);
+            var pkRace = new UploadJob(UUID.randomUUID(), "pk-race-a", job.getUploaderId(), job.getUsage(), time, time);
+            var pkRaceOther = new UploadJob(pkRace.getJobId(), "pk-race-b", job.getUploaderId(), job.getUsage(), time, time);
+            verifyRace(repository, pkRace, pkRaceOther, "UPLOAD_JOB_ID_CONFLICT", writeProbe);
+            verifyUnknownUniqueConstraint(isolated, repository, job);
             verifyCorruptKey(isolated, repository);
             }
         } finally {
@@ -159,6 +158,114 @@ class UploadJobMySqlIntegrationTest {
         }
     }
 
+    @Test
+    @DisplayName("MySQL 연결 언어가 한국어이고 JDBC 오류에 SQL을 붙여도 운영 풀이 고유 제약을 구별한다")
+    void classifiesDuplicatesWithKoreanConnectionLocaleAndQueryDiagnostics() throws Exception {
+        String url = required("MEDIA_TEST_JDBC_URL");
+        String user = required("MEDIA_TEST_DB_USER");
+        String password = required("MEDIA_TEST_DB_PASSWORD");
+        var server = new TestDataSource(url, user, password, null);
+        String schema = "media_test_" + UUID.randomUUID().toString().replace("-", "");
+        try (Connection connection = server.getConnection(); Statement sql = connection.createStatement()) {
+            sql.execute("CREATE DATABASE `" + schema + "`");
+        }
+        try {
+            String schemaUrl = withDatabase(url, schema);
+            String koreanUrl = schemaUrl + (schemaUrl.contains("?") ? "&" : "?")
+                    + "sessionVariables=lc_messages%3D%27ko_KR%27&dumpQueriesOnException=true";
+            try (Connection connection = DriverManager.getConnection(koreanUrl, user, password);
+                    Statement sql = connection.createStatement()) {
+                assertEquals("ko_KR", sessionLocale(sql));
+                for (String migration : List.of("V1__create_upload_job.sql", "V2__add_upload_job_metadata.sql",
+                        "V3__index_upload_job_candidates.sql")) {
+                    try (var in = getClass().getResourceAsStream("/db/migration/" + migration)) {
+                        assertNotNull(in);
+                        sql.execute(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                    }
+                }
+            }
+            try (var context = new SpringApplicationBuilder(MediaApplication.class).web(WebApplicationType.NONE)
+                    .run("--spring.datasource.url=" + koreanUrl, "--spring.datasource.username=" + user,
+                            "--spring.datasource.password=" + password, "--spring.jpa.hibernate.ddl-auto=none",
+                            "--media.s3.bucket=test-bucket", "--media.s3.region=us-east-1")) {
+                try (var connection = context.getBean(DataSource.class).getConnection();
+                        var sql = connection.createStatement()) {
+                    assertEquals("en_US", sessionLocale(sql));
+                }
+                var access = new JpaUploadJobAccess(context);
+                var time = Instant.parse("2026-12-01T00:00:00Z");
+                var job = new UploadJob(UUID.randomUUID(), "locale-test", UUID.randomUUID(),
+                        MediaUsage.PET_PROFILE, time, time);
+                access.create(job);
+                var sameId = new UploadJob(job.getJobId(), "locale-test-2", job.getUploaderId(),
+                        job.getUsage(), time, time);
+                var sameKey = new UploadJob(UUID.randomUUID(), job.getObjectKey(), job.getUploaderId(),
+                        job.getUsage(), time, time);
+                var pkError = assertThrows(BusinessException.class, () -> access.create(sameId));
+                var keyError = assertThrows(BusinessException.class, () -> access.create(sameKey));
+                assertEquals(ErrorCode.UPLOAD_JOB_ID_CONFLICT, pkError.getErrorCode());
+                assertEquals(ErrorCode.UPLOAD_OBJECT_KEY_CONFLICT, keyError.getErrorCode());
+                for (var cause : List.of(sqlCause(pkError), sqlCause(keyError),
+                        verifyUnknownUniqueConstraint(context.getBean(DataSource.class), access, job))) {
+                    assertEquals(1062, cause.getErrorCode());
+                    assertTrue(cause.getMessage().contains("Query being executed when exception was thrown:"));
+                }
+            }
+        } finally {
+            try (Connection connection = server.getConnection(); Statement sql = connection.createStatement()) {
+                sql.execute("DROP DATABASE `" + schema + "`");
+            }
+        }
+    }
+
+    private static String sessionLocale(Statement sql) throws SQLException {
+        try (ResultSet rows = sql.executeQuery("SELECT @@session.lc_messages")) {
+            assertTrue(rows.next());
+            return rows.getString(1);
+        }
+    }
+
+    private static void assertConflictWhenRollbackAlsoFails(JpaUploadJobAccess repository, UploadJob duplicate,
+            ErrorCode expected, UploadJobMySqlWriteProbe probe) {
+        probe.events.clear();
+        probe.observe = true;
+        probe.loseRollbackReply = true;
+        try {
+            var failure = assertThrows(BusinessException.class, () -> repository.create(duplicate));
+            assertEquals(expected, failure.getErrorCode());
+            assertEquals("08006", sqlCause(failure).getSQLState());
+            assertEquals("test rollback reply lost", sqlCause(failure).getMessage());
+            assertEquals(1, failure.getSuppressed().length);
+            var insertFailure = assertInstanceOf(BusinessException.class, failure.getSuppressed()[0]);
+            assertEquals(expected, insertFailure.getErrorCode());
+            assertEquals(1062, sqlCause(insertFailure).getErrorCode());
+            assertEquals(List.of("INSERT before JDBC commit", "INSERT failed 1062", "JDBC rollback"), probe.events);
+        } finally {
+            probe.observe = false;
+            probe.loseRollbackReply = false;
+        }
+    }
+    private static SQLException verifyUnknownUniqueConstraint(DataSource isolated, JpaUploadJobAccess repository,
+            UploadJob sample) throws SQLException {
+        try (Connection connection = isolated.getConnection(); Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE upload_job ADD UNIQUE KEY uk_test_filename (file_name)");
+        }
+        String fileName = "uk_upload_job_object_key.png";
+        var first = new UploadJob(UUID.randomUUID(), "extra-unique-a", sample.getUploaderId(), sample.getUsage(),
+                sample.getCreatedAt(), sample.getUpdatedAt(), fileName, "image/png", 42L);
+        var second = new UploadJob(UUID.randomUUID(), "extra-unique-b", sample.getUploaderId(), sample.getUsage(),
+                sample.getCreatedAt(), sample.getUpdatedAt(), fileName, "image/png", 42L);
+        repository.create(first);
+        var failure = assertThrows(RuntimeException.class, () -> repository.create(second));
+        assertCode("UPLOAD_JOB_WRITE_FAILED", failure);
+        var cause = sqlCause(failure);
+        assertEquals(1062, cause.getErrorCode());
+        assertTrue(cause.getMessage().contains("uk_test_filename"));
+        assertTrue(cause.getMessage().contains("uk_upload_job_object_key"));
+        assertEquals(first, repository.findById(first.getJobId()).orElseThrow());
+        assertTrue(repository.findById(second.getJobId()).isEmpty());
+        return cause;
+    }
     private static void verifyCandidatePagination(JpaUploadJobAccess repository, EntityManagerFactory factory) {
         Instant cutoff = Instant.parse("2020-01-01T00:00:00.123456Z");
         UUID uploader = UUID.randomUUID();
@@ -215,18 +322,19 @@ class UploadJobMySqlIntegrationTest {
         assertInstanceOf(CharacterCodingException.class, error.getCause());
     }
 
-    private static void verifyPreparedUpload(ConfigurableApplicationContext context, DataSource isolated) {
+    private static void verifyPreparedUpload(ConfigurableApplicationContext context, DataSource isolated, UploadJobMySqlWriteProbe probe) throws SQLException {
         byte[] png = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 1, 2};
         UUID uploader = UUID.randomUUID();
         var requests = new AtomicInteger();
         var putKey = new AtomicReference<String>();
+        var observedId = new AtomicReference<UUID>();
         var getJobs = context.getBean(GetUploadJobPort.class);
         var temporary = new LocalTemporaryMediaFileAdapter();
         var service = new CreatePreparedUploadService(new CreateMediaStorageService(
                 new CreateMediaValidationService(new MediaContentSignatureAdapter()),
                 (key, path, type, size) -> {
                     requests.incrementAndGet();
-                    assertPreparedRowCommitted(isolated, key);
+                    observedId.set(assertPreparedRowCommitted(isolated, key, png.length));
                     putKey.set(key);
                     assertEquals("image/png", type.getMimeType());
                     assertEquals(png.length, size);
@@ -241,6 +349,7 @@ class UploadJobMySqlIntegrationTest {
         assertNotNull(result);
         var job = getJobs.getUploadJob(result.getJobId()).orElseThrow();
         assertEquals(1, requests.get());
+        assertEquals(result.getJobId(), observedId.get());
         assertEquals(putKey.get(), job.getObjectKey());
         assertEquals(uploader, job.getUploaderId());
         assertEquals(MediaUsage.PET_PROFILE, job.getUsage());
@@ -249,17 +358,53 @@ class UploadJobMySqlIntegrationTest {
         assertEquals("image/png", job.getContentType());
         assertEquals((long) png.length, job.getFileSizeBytes());
         assertEquals(result.getStorageResult().getKey(), job.getObjectKey());
+
+        try (Connection connection = isolated.getConnection(); Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE upload_job ADD CONSTRAINT chk_test_filename "
+                    + "CHECK (file_name <> 'reject.png')");
+        }
+        var rejected = CreatePreparedUploadCommand.of(uploader, MediaUsage.PET_PROFILE, "reject.png", "image/png",
+                new ByteArrayInputStream(png));
+        var dbFailure = assertThrows(PreparedUploadException.class, () -> service.createPreparedUpload(rejected));
+        assertCode("UPLOAD_JOB_WRITE_FAILED", dbFailure);
+        assertEquals(3819, sqlCause(dbFailure).getErrorCode());
+        assertTrue(getJobs.getUploadJob(dbFailure.getJobId()).isEmpty());
+        assertEquals(1, requests.get(), "failed INSERT must not PUT");
+
+        var uncertain = CreatePreparedUploadCommand.of(uploader, MediaUsage.PET_PROFILE, "unknown.png", "image/png",
+                new ByteArrayInputStream(png));
+        probe.events.clear();
+        probe.observe = true;
+        probe.loseCommitReply = true;
+        PreparedUploadException unknown;
+        try {
+            unknown = assertThrows(PreparedUploadException.class, () -> service.createPreparedUpload(uncertain));
+            assertEquals(List.of("INSERT before JDBC commit", "JDBC commit"), probe.events);
+        } finally {
+            probe.observe = false;
+            probe.loseCommitReply = false;
+        }
+        assertCode("UPLOAD_JOB_COMMIT_OUTCOME_UNKNOWN", unknown);
+        assertEquals("08007", sqlCause(unknown).getSQLState());
+        assertEquals("unknown.png", getJobs.getUploadJob(unknown.getJobId()).orElseThrow().getFileName());
+        assertEquals(1, requests.get(), "lost commit reply must not PUT");
     }
 
-    private static void assertPreparedRowCommitted(DataSource isolated, String key) {
+    private static UUID assertPreparedRowCommitted(DataSource isolated, String key, long sizeBytes) {
         try (Connection connection = isolated.getConnection()) {
             connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             try (PreparedStatement query = connection.prepareStatement(
-                    "SELECT COUNT(*) FROM upload_job WHERE object_key = ? AND status = 'PREPARED'")) {
+                    "SELECT BIN_TO_UUID(job_uuid), file_name, content_type, file_size FROM upload_job "
+                            + "WHERE object_key = ? AND status = 'PREPARED'")) {
                 query.setBytes(1, key.getBytes(StandardCharsets.UTF_8));
                 try (ResultSet rows = query.executeQuery()) {
                     assertTrue(rows.next());
-                    assertEquals(1, rows.getInt(1), "PUT 직전 별도 연결에서 커밋된 준비 기록이 보여야 합니다");
+                    UUID jobId = UUID.fromString(rows.getString(1));
+                    assertEquals("사진.png", rows.getString(2));
+                    assertEquals("image/png", rows.getString(3));
+                    assertEquals(sizeBytes, rows.getLong(4));
+                    assertFalse(rows.next());
+                    return jobId;
                 }
             }
         } catch (SQLException error) {
@@ -267,9 +412,77 @@ class UploadJobMySqlIntegrationTest {
         }
     }
 
-    private static void assertDuplicate(org.junit.jupiter.api.function.Executable action) {
-        var exception = assertThrows(RuntimeException.class, action);
-        assertEquals(1062, sqlCause(exception).getErrorCode());
+    private static void verifyDeferredFlush(ConfigurableApplicationContext context, UploadJob duplicate,
+            UploadJobMySqlWriteProbe probe) {
+        var transaction = new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
+        var jpa = context.getBean(UploadJobJpaRepository.class);
+        var mapper = context.getBean(UploadJobPersistenceMapper.class);
+        probe.events.clear();
+        probe.observe = true;
+        try {
+            var failure = assertThrows(RuntimeException.class, () -> transaction.executeWithoutResult(status -> {
+                jpa.save(mapper.toEntity(duplicate));
+                probe.events.add("save and callback returned");
+            }));
+            assertEquals(1062, sqlCause(failure).getErrorCode());
+            assertEquals(List.of("save and callback returned", "INSERT during commit flush", "INSERT failed 1062"), probe.events);
+        } finally {
+            probe.observe = false;
+        }
+    }
+
+    private static void assertConflict(org.junit.jupiter.api.function.Executable action, String code,
+            String constraint, UploadJobMySqlWriteProbe probe) {
+        probe.events.clear();
+        probe.observe = true;
+        try {
+            var failure = assertThrows(RuntimeException.class, action);
+            var sql = sqlCause(failure);
+            assertEquals(1062, sql.getErrorCode());
+            assertTrue(sql.getMessage().contains(constraint));
+            assertEquals(List.of("INSERT before JDBC commit", "INSERT failed 1062"), probe.events);
+            assertCode(code, failure);
+        } finally {
+            probe.observe = false;
+        }
+    }
+
+    private static void verifyRace(JpaUploadJobAccess access, UploadJob first, UploadJob second, String code,
+            UploadJobMySqlWriteProbe probe) throws Exception {
+        probe.insertBarrier = new CyclicBarrier(2);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var a = pool.submit(() -> createAndCapture(access, first));
+            var b = pool.submit(() -> createAndCapture(access, second));
+            var aFailure = a.get(15, TimeUnit.SECONDS);
+            var bFailure = b.get(15, TimeUnit.SECONDS);
+            assertTrue((aFailure == null) ^ (bFailure == null), "one winner");
+            var failure = aFailure == null ? bFailure : aFailure;
+            var winner = aFailure == null ? first : second;
+            var loser = aFailure == null ? second : first;
+            assertCode(code, failure);
+            assertEquals(1062, sqlCause(failure).getErrorCode());
+            assertEquals(winner, access.findById(winner.getJobId()).orElseThrow());
+            if (!winner.getJobId().equals(loser.getJobId())) {
+                assertTrue(access.findById(loser.getJobId()).isEmpty());
+            }
+        } finally {
+            pool.shutdownNow();
+            probe.insertBarrier = null;
+        }
+    }
+
+    private static RuntimeException createAndCapture(JpaUploadJobAccess access, UploadJob job) {
+        try {
+            access.create(job);
+            return null;
+        } catch (RuntimeException failure) {
+            return failure;
+        }
+    }
+
+    private static void assertCode(String expected, RuntimeException failure) {
+        assertEquals(ErrorCode.valueOf(expected), assertInstanceOf(BusinessException.class, failure).getErrorCode());
     }
     private static SQLException sqlCause(Throwable exception) {
         Throwable cause = exception;

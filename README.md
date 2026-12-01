@@ -7,6 +7,7 @@ Java 17, Spring Boot 4.1.2와 Gradle wrapper 9.9.2를 사용합니다. 최초 �
 로컬에서는 `.env.example`을 참고해 `.env`를 작성하고 IDE 실행 설정 등으로 환경 변수를 주입합니다.
 
 - `MYSQL_URL`, `MYSQL_USERNAME`, `MYSQL_PASSWORD`는 미디어 MySQL 연결 정보입니다.
+- Hikari는 새 연결마다 `SET SESSION lc_messages = 'en_US'`를 실행합니다. MySQL 오류 1062의 진단에서 위반한 제약 이름을 식별하기 위한 세션 설정입니다.
 - `AWS_S3_BUCKET`은 미디어 버킷 이름이고 `AWS_REGION`은 버킷 리전입니다. 지정된 객체 경로가 있으면 `AWS_S3_PREFIX`에 입력합니다.
 - 기존 실행 설정의 `MEDIA_S3_BUCKET`은 Spring에서 버킷 설정을 직접 덮어쓰므로 `AWS_S3_BUCKET`으로 이름을 바꾸고 이전 변수를 제거합니다.
 - AWS 자격 증명은 AWS SDK의 기본 자격 증명 공급 체인을 통해 제공합니다.
@@ -61,7 +62,17 @@ JPEG, PNG, WebP 및 게시글용 MP4의 기본 식별 정보와 실제 읽은 �
 
 내부 업로드 진입점 `CreatePreparedUploadUseCase.createPreparedUpload`는 신뢰된 호출자로부터 업로더 UUID·용도·파일명·MIME·입력 스트림을 받습니다. 스트림은 호출자가 닫습니다. 호출마다 새 작업 UUID와 객체 키를 발급합니다. 임시 파일 검사가 끝나면 원래 파일명·검증된 MIME·실측 바이트 수를 준비 기록에 함께 저장합니다. 별도 트랜잭션의 커밋 성공을 확인한 뒤 같은 임시 파일을 같은 키로 조건부 PUT 한 번 전송합니다. 성공하면 작업 UUID와 S3 저장 결과를 반환합니다.
 
-검사나 DB 기록이 실패하면 PUT을 시작하지 않습니다. DB 기록을 시도한 뒤 발생한 오류는 `PreparedUploadException`으로 전달하며 호출자는 작업 UUID와 원인을 확인할 수 있습니다. 커밋 결과가 불명확하면 DB에 기록이 남을 수 있습니다. PUT 결과가 불명확하면 준비 기록을 유지하고, 저장 성공 후 임시 파일 정리가 실패하면 원인 예외에 저장 결과를 담습니다. 작업 상태는 `PREPARED`로 유지됩니다. 사용자용 `READY` 확정, 자동 복구 및 권한 확인은 후속 기능입니다.
+업무 실패는 `com.louiekury.media.domain.exception.BusinessException.getErrorCode()`로 분류합니다. DB 기록을 시도한 뒤에는 `PreparedUploadException.getJobId()`로 시도한 작업 UUID를, `getCause()`로 원래 예외를 얻습니다.
+
+| 오류 코드 | 호출자가 확인할 내용 |
+| --- | --- |
+| `INVALID_UPLOAD_INPUT` 또는 파일 검증 코드 | 파일명·메타데이터나 파일 내용이 검증을 통과하지 못했습니다. 준비 업로드의 PUT 횟수는 0회입니다. |
+| `UPLOAD_JOB_ID_CONFLICT`, `UPLOAD_OBJECT_KEY_CONFLICT` | 각각 MySQL 작업 PK와 객체 키의 중복입니다. 확인된 다른 쓰기 실패는 `UPLOAD_JOB_WRITE_FAILED`로 분류합니다. |
+| `UPLOAD_JOB_COMMIT_OUTCOME_UNKNOWN` | PUT 횟수는 0회입니다. 커밋된 행이 남을 수 있으므로 시도한 UUID로 기록을 조회합니다. |
+| `STORAGE_KEY_CONFLICT`, `STORAGE_CONCURRENT_CONFLICT`, `STORAGE_REJECTED`, `STORAGE_OUTCOME_UNKNOWN` | 커밋 후 보낸 조건부 PUT의 기존 키 충돌, 동시 충돌, 거부, 결과 불명입니다. `StorageException.getKey()`와 원인을 확인합니다. |
+| `STORED_CLEANUP_FAILED` | PUT은 성공했습니다. 원인인 `StoredCleanupException.getStorageResult()`로 저장 키·형식·바이트 수를 얻습니다. 선행 실패 뒤 정리까지 실패했다면 선행 예외의 `getSuppressed()`에 정리 오류가 남습니다. |
+
+작업 상태는 `PREPARED`로 유지됩니다. 사용자용 `READY` 확정, 자동 복구와 권한 확인은 후속 기능입니다. 인증이 필요한 공개 업로드의 설계 경로는 Gateway에서 `POST /media-service/api/media`, 컨트롤러에서 `POST /api/media`입니다.
 
 S3Mock과 로컬 통신 검사는 실제 AWS의 동작을 보증하지 않습니다. 실제 AWS, HTTP 서버 및 이들 사이의 복구는 아직 검증하지 않았습니다.
 

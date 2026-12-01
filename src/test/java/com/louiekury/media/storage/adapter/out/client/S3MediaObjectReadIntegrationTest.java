@@ -1,5 +1,6 @@
 package com.louiekury.media.storage.adapter.out.client;
 
+import com.louiekury.media.domain.exception.ErrorCode;
 import com.adobe.testing.s3mock.junit5.S3MockExtension;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
@@ -44,6 +45,7 @@ class S3MediaObjectReadIntegrationTest {
             }
             var missing = assertThrows(StorageException.class, () -> storage.getMediaObject("absent"));
             assertEquals(StorageFailure.OBJECT_NOT_FOUND, missing.getFailure());
+            assertEquals(ErrorCode.OBJECT_NOT_FOUND, missing.getErrorCode());
         }
     }
 
@@ -91,6 +93,7 @@ class S3MediaObjectReadIntegrationTest {
         try (var storage = storage(URI.create("http://127.0.0.1:" + port), "bucket")) {
             var error = assertThrows(StorageException.class, () -> storage.getMediaObject("key"));
             assertEquals(StorageFailure.STORAGE_READ_ERROR, error.getFailure());
+            assertEquals(ErrorCode.STORAGE_READ_ERROR, error.getErrorCode());
         }
     }
 

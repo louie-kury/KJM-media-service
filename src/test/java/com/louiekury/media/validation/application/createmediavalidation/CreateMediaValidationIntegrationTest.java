@@ -3,6 +3,7 @@ package com.louiekury.media.validation.application.createmediavalidation;
 import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
 import com.louiekury.media.validation.application.service.MediaValidationException;
 import com.louiekury.media.shared.MediaType;
+import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.validation.domain.ValidationFailure;
 import org.junit.jupiter.api.DisplayName;
@@ -57,6 +58,7 @@ class CreateMediaValidationIntegrationTest {
                     () -> service.createMediaValidation(CreateMediaValidationCommand.of(
                     MediaUsage.POST_ATTACHMENT, name, mime, sized(prefix, limit + 1), OutputStream.nullOutputStream())));
             assertEquals(ValidationFailure.FILE_TOO_LARGE, ex.getReason());
+            assertEquals(ErrorCode.FILE_TOO_LARGE, ex.getErrorCode());
         }
     }
 
@@ -98,11 +100,13 @@ class CreateMediaValidationIntegrationTest {
                 () -> service.createMediaValidation(CreateMediaValidationCommand.of(
                         MediaUsage.POST_ATTACHMENT, "a.jpg", "image/jpeg", broken, OutputStream.nullOutputStream())));
         assertEquals(ValidationFailure.READ_ERROR, read.getReason());
+        assertEquals(ErrorCode.VALIDATION_READ_ERROR, read.getErrorCode());
         OutputStream brokenOutput = new OutputStream() { @Override public void write(int b) throws IOException { throw new IOException("write"); } };
         var write = assertThrows(MediaValidationException.class,
                 () -> service.createMediaValidation(CreateMediaValidationCommand.of(
                         MediaUsage.POST_ATTACHMENT, "a.jpg", "image/jpeg", new ByteArrayInputStream(JPEG), brokenOutput)));
         assertEquals(ValidationFailure.WRITE_ERROR, write.getReason());
+        assertEquals(ErrorCode.VALIDATION_WRITE_ERROR, write.getErrorCode());
     }
 
     @Test
@@ -353,6 +357,7 @@ class CreateMediaValidationIntegrationTest {
                 () -> service.createMediaValidation(CreateMediaValidationCommand.of(
                         usage, name, mime, new ByteArrayInputStream(bytes), OutputStream.nullOutputStream())));
         assertEquals(expected, ex.getReason());
+        assertEquals(expected.name(), ex.getErrorCode().name());
     }
 
     private InputStream sized(byte[] prefix, long size) {

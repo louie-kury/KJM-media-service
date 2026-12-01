@@ -1,5 +1,6 @@
 package com.louiekury.media.upload.adapter.out.persistence;
 
+import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.upload.application.model.GetPreparedUploadJobsQuery;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.upload.application.port.out.CreateUploadJobPort;
@@ -11,6 +12,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
@@ -25,7 +27,14 @@ public class UploadJobPersistenceAdapter implements CreateUploadJobPort, GetUplo
 
     @Override
     public void createUploadJob(UploadJob job) {
-        repository.save(mapper.toEntity(Objects.requireNonNull(job)));
+        UploadJobJpaEntity entity = mapper.toEntity(Objects.requireNonNull(job));
+        // Keep the insert failure before the transaction manager can replace it with a rollback failure.
+        var insertFailure = new AtomicReference<BusinessException>();
+        try {
+            repository.insert(entity, insertFailure::set);
+        } catch (RuntimeException error) {
+            throw UploadJobWriteFailure.atTransactionBoundary(error, insertFailure.get());
+        }
     }
 
     @Override

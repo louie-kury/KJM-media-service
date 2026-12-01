@@ -21,6 +21,15 @@ class ArchitectureConventionTest {
             .importPackages("com.louiekury.media");
 
     @Test
+    @DisplayName("공통 업무 오류는 Spring, 영속성 및 AWS SDK에 의존하지 않는다")
+    void businessErrorsAreTechnologyIndependent() {
+        noClasses().that().resideInAPackage("..domain.exception..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        "org.springframework..", "jakarta.persistence..", "org.hibernate..", "software.amazon.awssdk..")
+                .check(classes);
+    }
+
+    @Test
     @DisplayName("프로덕션 클래스를 검사하면 record 선언이 없다")
     void productionClassesMustNotUseRecords() {
         List<String> violations = recordViolations(classes);

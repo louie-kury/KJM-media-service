@@ -1,5 +1,7 @@
 package com.louiekury.media.upload.application.createpreparedupload;
 
+import com.louiekury.media.domain.exception.BusinessException;
+import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageCommand;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageResult;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
@@ -26,13 +28,21 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
         this.jobs = Objects.requireNonNull(jobs);
         this.clock = Objects.requireNonNull(clock);
         this.keyPrefix = keyPrefix.isEmpty() ? "" : keyPrefix.replaceFirst("/+\\z", "") + "/";
-        UploadJobValidator.validateObjectKey(this.keyPrefix + "00000000-0000-0000-0000-000000000000");
+        try {
+            UploadJobValidator.validateObjectKey(this.keyPrefix + "00000000-0000-0000-0000-000000000000");
+        } catch (BusinessException invalidPrefix) {
+            throw new IllegalArgumentException("invalid storage key prefix", invalidPrefix);
+        }
     }
 
     @Override
     public CreatePreparedUploadResult createPreparedUpload(CreatePreparedUploadCommand command) {
-        Objects.requireNonNull(command, "command");
-        Objects.requireNonNull(command.getUploaderId(), "uploaderId");
+        if (command == null) {
+            throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "command is required");
+        }
+        if (command.getUploaderId() == null) {
+            throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "uploaderId is required");
+        }
         if (command.getFileName() != null && !command.getFileName().isBlank()) {
             UploadJobValidator.validateFileName(command.getFileName());
         }

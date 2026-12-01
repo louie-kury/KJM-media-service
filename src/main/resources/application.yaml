@@ -5,6 +5,9 @@ spring:
     url: ${MYSQL_URL}
     username: ${MYSQL_USERNAME}
     password: ${MYSQL_PASSWORD}
+    hikari:
+      # Connector/J exposes the violated MySQL key in the localized 1062 message.
+      connection-init-sql: SET SESSION lc_messages = 'en_US'
 
 media:
   s3:

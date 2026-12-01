@@ -1,5 +1,7 @@
 package com.louiekury.media.storage.application.createmediastorage;
 
+import com.louiekury.media.domain.exception.BusinessException;
+import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.StoredCleanupException;
@@ -42,9 +44,12 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
     public CreateMediaStorageResult createMediaStorage(CreateMediaStorageCommand command,
             Consumer<CreateMediaValidationResult> beforePut) {
         Objects.requireNonNull(beforePut);
+        if (command == null) {
+            throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "command is required");
+        }
         String key = command.getKey();
         if (key == null || key.isBlank()) {
-            throw new IllegalArgumentException("key is required");
+            throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "key is required");
         }
         Path file;
         try {
