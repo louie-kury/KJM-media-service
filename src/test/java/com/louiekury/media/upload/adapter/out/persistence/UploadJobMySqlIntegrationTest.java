@@ -12,6 +12,7 @@ import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.MediaApplication;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.context.ConfigurableApplicationContext;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
@@ -89,6 +90,9 @@ class UploadJobMySqlIntegrationTest {
                             "--spring.jpa.properties.hibernate.session_factory.statement_inspector="
                                     + UploadJobReadTransactionProbe.class.getName(),
                             "--media.s3.bucket=test-bucket", "--media.s3.region=us-east-1")) {
+            var adapterDefinition = (AbstractBeanDefinition) context.getBeanFactory()
+                    .getBeanDefinition("uploadJobPersistenceAdapter");
+            assertNull(adapterDefinition.getInstanceSupplier(), "use the production adapter factory method");
             var repository = new JpaUploadJobAccess(context);
             var factory = context.getBean(EntityManagerFactory.class);
             verifyCandidatePagination(repository, factory);

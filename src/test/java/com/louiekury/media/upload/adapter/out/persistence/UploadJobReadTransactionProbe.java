@@ -6,12 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.louiekury.media.upload.domain.UploadJob;
 import jakarta.persistence.EntityManagerFactory;
 import java.util.Locale;
 import java.util.function.Supplier;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
-import org.springframework.beans.factory.support.AbstractBeanDefinition;
+import org.springframework.aop.AfterReturningAdvice;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -23,22 +24,24 @@ public class UploadJobReadTransactionProbe implements StatementInspector {
     private int mappedRows;
 
     static void installMapper(ConfigurableApplicationContext context) {
-        context.addBeanFactoryPostProcessor(factory -> {
-            var definition = (AbstractBeanDefinition) factory.getBeanDefinition("uploadJobPersistenceAdapter");
-            definition.setInstanceSupplier(() -> new UploadJobPersistenceAdapter(
-                    factory.getBean(UploadJobJpaRepository.class), new UploadJobPersistenceMapper() {
-                        @Override
-                        public UploadJob toDomain(UploadJobJpaEntity entity) {
-                            UploadJob job = super.toDomain(entity);
-                            var probe = ACTIVE.get();
-                            if (probe != null) {
-                                assertSame(probe.queryResource, probe.readOnlyResource());
-                                probe.mappedRows++;
-                            }
-                            return job;
-                        }
-                    }));
-        });
+        context.addBeanFactoryPostProcessor(factory -> factory.addBeanPostProcessor(new BeanPostProcessor() {
+            @Override
+            public Object postProcessAfterInitialization(Object bean, String beanName) {
+                if (!(bean instanceof UploadJobPersistenceMapper)) {
+                    return bean;
+                }
+                var proxy = new ProxyFactory(bean);
+                proxy.setProxyTargetClass(true);
+                proxy.addAdvice((AfterReturningAdvice) (result, method, args, target) -> {
+                    var probe = ACTIVE.get();
+                    if (probe != null && method.getName().equals("toDomain")) {
+                        assertSame(probe.queryResource, probe.readOnlyResource());
+                        probe.mappedRows++;
+                    }
+                });
+                return proxy.getProxy();
+            }
+        }));
     }
 
     static <T> T observe(EntityManagerFactory factory, int expectedRows, Supplier<T> query) {
