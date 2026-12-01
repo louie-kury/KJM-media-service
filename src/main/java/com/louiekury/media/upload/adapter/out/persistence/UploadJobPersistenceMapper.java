@@ -4,6 +4,7 @@ import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.upload.application.UploadJobValidator;
 import com.louiekury.media.upload.domain.UploadJob;
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -22,7 +23,7 @@ public class UploadJobPersistenceMapper {
         if (!"PREPARED".equals(entity.getStatus())) {
             throw new IllegalStateException("Unexpected upload job status");
         }
-        UploadJob job = new UploadJob(toUuid(entity.getId()), new String(entity.getObjectKey(), StandardCharsets.UTF_8),
+        UploadJob job = new UploadJob(toUuid(entity.getId()), decodeObjectKey(entity.getObjectKey()),
                 toUuid(entity.getUploaderId()), MediaUsage.valueOf(entity.getUsage()),
                 entity.getCreatedAt().toInstant(ZoneOffset.UTC), entity.getUpdatedAt().toInstant(ZoneOffset.UTC),
                 entity.getFileName(), entity.getContentType(), entity.getFileSize());
@@ -40,5 +41,13 @@ public class UploadJobPersistenceMapper {
     private UUID toUuid(byte[] bytes) {
         var buffer = ByteBuffer.wrap(bytes);
         return new UUID(buffer.getLong(), buffer.getLong());
+    }
+
+    private String decodeObjectKey(byte[] bytes) {
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException ex) {
+            throw new IllegalStateException("Invalid UTF-8 in stored upload job object key", ex);
+        }
     }
 }
