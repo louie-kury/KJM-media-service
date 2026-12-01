@@ -1,14 +1,14 @@
 package com.louiekury.media.storage.application;
 
-import com.louiekury.media.storage.application.model.StoredObject;
+import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageResult;
 
 public class StoredCleanupException extends RuntimeException {
-    private final StoredObject storedObject;
-    public StoredCleanupException(StoredObject storedObject, Throwable cause) {
+    private final CreateMediaStorageResult storageResult;
+    public StoredCleanupException(CreateMediaStorageResult storageResult, Throwable cause) {
         super("Stored object, but temporary file cleanup failed", cause);
-        this.storedObject = storedObject;
+        this.storageResult = storageResult;
     }
-    public StoredObject getStoredObject() {
-        return storedObject;
+    public CreateMediaStorageResult getStorageResult() {
+        return storageResult;
     }
 }

@@ -19,10 +19,11 @@ public final class UploadJobValidator {
         validateObjectKey(job.getObjectKey());
         validateTime(job.getCreatedAt());
         validateTime(job.getUpdatedAt());
-        if (job.getFileName() != null || job.getContentType() != null || job.getFileSize() != null) {
+        if (job.getFileName() != null || job.getContentType() != null || job.getFileSizeBytes() != null) {
             validateFileName(job.getFileName());
             if (job.getContentType() == null || job.getContentType().isBlank()
-                    || job.getContentType().length() > 100 || job.getFileSize() == null || job.getFileSize() <= 0) {
+                    || job.getContentType().length() > 100
+                    || job.getFileSizeBytes() == null || job.getFileSizeBytes() <= 0) {
                 throw new IllegalArgumentException("invalid upload file metadata");
             }
         }

@@ -79,12 +79,13 @@ public class S3MediaObjectStorageAdapter implements CreateMediaObjectPort, GetMe
         }
     }
 
-    private ObservedObject observed(String key, Long length, String contentType, String checksum, String checksumType) {
-        if (length == null || length < 0) {
+    private ObservedObject observed(String key, Long sizeBytes, String contentType,
+            String checksum, String checksumType) {
+        if (sizeBytes == null || sizeBytes < 0) {
             throw new StorageException(StorageFailure.STORAGE_READ_ERROR, key,
                     new IllegalStateException("invalid object length"));
         }
-        return ObservedObject.of(key, length, contentType,
+        return ObservedObject.of(key, sizeBytes, contentType,
                 "FULL_OBJECT".equals(checksumType) ? checksum : null, checksumType);
     }
 
@@ -141,14 +142,14 @@ public class S3MediaObjectStorageAdapter implements CreateMediaObjectPort, GetMe
     }
 
     @Override
-    public void createMediaObject(String key, Path file, MediaType type, long size) {
+    public void createMediaObject(String key, Path file, MediaType type, long sizeBytes) {
         PutObjectRequest request = PutObjectRequest
         .builder()
         .bucket(bucket)
         .key(key)
         .ifNoneMatch("*")
         .contentType(type.getMimeType())
-        .contentLength(size)
+        .contentLength(sizeBytes)
         .build();
         try {
             client.putObject(request, RequestBody.fromFile(file));

@@ -3,6 +3,7 @@ package com.louiekury.media.validation.adapter.out.file;
 import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.validation.application.port.out.GetMediaContentTypePort;
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
 import java.util.Set;
 
 /** 파일의 기본 식별 정보만 검사합니다. 파일 전체의 안전성은 보장하지 않습니다. */
@@ -18,8 +19,8 @@ public class MediaContentSignatureAdapter implements GetMediaContentTypePort {
             private final byte[] header = new byte[24];
             private final byte[] brand = new byte[4];
             private long position;
-            private long boxSize = -1;
-            private int headerSize = 8;
+            private long boxSizeBytes = -1;
+            private int headerSizeBytes = 8;
             private boolean invalid;
             private boolean mp4;
 
@@ -36,33 +37,33 @@ public class MediaContentSignatureAdapter implements GetMediaContentTypePort {
                             invalid = true;
                             continue;
                         }
-                        boxSize = ((header[0] & 255L) << 24) | ((header[1] & 255L) << 16)
+                        boxSizeBytes = ((header[0] & 255L) << 24) | ((header[1] & 255L) << 16)
                                 | ((header[2] & 255L) << 8) | (header[3] & 255L);
-                        if (boxSize == 1) {
-                            headerSize = 16;
-                            boxSize = -1;
+                        if (boxSizeBytes == 1) {
+                            headerSizeBytes = 16;
+                            boxSizeBytes = -1;
                         }
                     }
-                    if (headerSize == 16 && position == 16) {
+                    if (headerSizeBytes == 16 && position == 16) {
                         if ((header[8] & 128) != 0) {
                             invalid = true;
                             continue;
                         }
-                        boxSize = 0;
+                        boxSizeBytes = 0;
                         for (int j = 8; j < 16; j++) {
-                            boxSize = (boxSize << 8) | (header[j] & 255L);
+                            boxSizeBytes = (boxSizeBytes << 8) | (header[j] & 255L);
                         }
                     }
-                    if (boxSize >= 0 && position == headerSize) {
-                        if (boxSize < headerSize + 8 || boxSize > MediaType.MP4.getMaxBytes()
-                                || (boxSize - headerSize - 8) % 4 != 0) {
+                    if (boxSizeBytes >= 0 && position == headerSizeBytes) {
+                        if (boxSizeBytes < headerSizeBytes + 8 || boxSizeBytes > MediaType.MP4.getMaxBytes()
+                                || (boxSizeBytes - headerSizeBytes - 8) % 4 != 0) {
                             invalid = true;
                         }
                     }
-                    if (boxSize < 0 || position > boxSize || position <= headerSize) {
+                    if (boxSizeBytes < 0 || position > boxSizeBytes || position <= headerSizeBytes) {
                         continue;
                     }
-                    long offset = position - headerSize - 1;
+                    long offset = position - headerSizeBytes - 1;
                     if (offset >= 4 && offset < 8) {
                         continue; // minor version
                     }
@@ -78,58 +79,60 @@ public class MediaContentSignatureAdapter implements GetMediaContentTypePort {
 
             @Override
             public boolean rejected() {
-                return invalid || (boxSize >= headerSize + 8 && position >= boxSize && !mp4);
+                return invalid || (boxSizeBytes >= headerSizeBytes + 8 && position >= boxSizeBytes && !mp4);
             }
 
             @Override
-            public MediaType result() {
-                return !invalid && boxSize >= headerSize + 8 && position >= boxSize && mp4 ? MediaType.MP4 : null;
+            public Optional<MediaType> result() {
+                return !invalid && boxSizeBytes >= headerSizeBytes + 8 && position >= boxSizeBytes && mp4
+                        ? Optional.of(MediaType.MP4) : Optional.empty();
             }
         };
     }
+
     @Override
-    public MediaType getMediaContentType(byte[] prefix, int length) {
+    public Optional<MediaType> getMediaContentType(byte[] prefix, int length) {
         if (length >= 3 && (prefix[0] & 255) == 0xff && (prefix[1] & 255) == 0xd8 && (prefix[2] & 255) == 0xff) {
-            return MediaType.JPEG;
+            return Optional.of(MediaType.JPEG);
         }
         if (length >= 8 && (prefix[0] & 255) == 0x89 && matches(prefix, 1, "PNG\r\n\u001a\n")) {
-            return MediaType.PNG;
+            return Optional.of(MediaType.PNG);
         }
         if (length >= 12 && matches(prefix, 0, "RIFF") && matches(prefix, 8, "WEBP")) {
-            return MediaType.WEBP;
+            return Optional.of(MediaType.WEBP);
         }
         if (length >= 16 && matches(prefix, 4, "ftyp")) {
-            long size = ((prefix[0] & 255L) << 24) | ((prefix[1] & 255L) << 16)
+            long boxSizeBytes = ((prefix[0] & 255L) << 24) | ((prefix[1] & 255L) << 16)
                     | ((prefix[2] & 255L) << 8) | (prefix[3] & 255L);
-            int headerSize = 8;
-            if (size == 1) {
+            int headerSizeBytes = 8;
+            if (boxSizeBytes == 1) {
                 // 상위 비트가 켜진 unsigned 64-bit 길이는 long 및 판별 범위를 초과합니다.
                 if (length < 24 || (prefix[8] & 0x80) != 0) {
-                    return null;
+                    return Optional.empty();
                 }
-                size = 0;
+                boxSizeBytes = 0;
                 for (int offset = 8; offset < 16; offset++) {
-                    size = (size << 8) | (prefix[offset] & 255L);
+                    boxSizeBytes = (boxSizeBytes << 8) | (prefix[offset] & 255L);
                 }
-                headerSize = 16;
+                headerSizeBytes = 16;
             }
-            int brandsStart = headerSize + 8;
-            if (size < brandsStart || size > length || (size - brandsStart) % 4 != 0) {
-                return null;
+            int brandsStart = headerSizeBytes + 8;
+            if (boxSizeBytes < brandsStart || boxSizeBytes > length || (boxSizeBytes - brandsStart) % 4 != 0) {
+                return Optional.empty();
             }
-            if (isImageBrand(prefix, headerSize) || isRejectedMajorBrand(prefix, headerSize)) {
-                return null;
+            if (isImageBrand(prefix, headerSizeBytes) || isRejectedMajorBrand(prefix, headerSizeBytes)) {
+                return Optional.empty();
             }
-            boolean mp4 = isMp4Brand(prefix, headerSize);
-            for (int offset = brandsStart; offset < size; offset += 4) {
+            boolean mp4 = isMp4Brand(prefix, headerSizeBytes);
+            for (int offset = brandsStart; offset < boxSizeBytes; offset += 4) {
                 if (isImageBrand(prefix, offset)) {
-                    return null;
+                    return Optional.empty();
                 }
                 mp4 |= isMp4Brand(prefix, offset);
             }
-            return mp4 ? MediaType.MP4 : null;
+            return mp4 ? Optional.of(MediaType.MP4) : Optional.empty();
         }
-        return null;
+        return Optional.empty();
     }
 
     private boolean isImageBrand(byte[] bytes, int offset) {

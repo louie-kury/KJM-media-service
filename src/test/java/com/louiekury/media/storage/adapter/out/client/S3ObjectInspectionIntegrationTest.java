@@ -35,7 +35,7 @@ class S3ObjectInspectionIntegrationTest {
         try (var storage = storage(server)) {
             var object = storage.getMediaObjectMetadata("original-key").orElseThrow();
             assertEquals("original-key", object.getKey());
-            assertEquals(3, object.getSize());
+            assertEquals(3, object.getSizeBytes());
             assertEquals("image/png", object.getContentType());
             assertNull(object.getChecksumSha256());
             assertEquals(1, requests.get());
@@ -101,7 +101,7 @@ class S3ObjectInspectionIntegrationTest {
             server.start();
             try (var storage = storage(server)) {
                 var object = storage.getMediaObjectMetadata("key").orElseThrow();
-                assertEquals(0, object.getSize());
+                assertEquals(0, object.getSizeBytes());
                 assertEquals(type, object.getChecksumType());
                 if (type.equals("FULL_OBJECT")) assertEquals("YWJj", object.getChecksumSha256());
                 else assertNull(object.getChecksumSha256());
@@ -144,7 +144,7 @@ class S3ObjectInspectionIntegrationTest {
         server.start();
         try (var storage = storage(server)) {
             var object = storage.getMediaObjectMetadata("key").orElseThrow();
-            assertEquals(3, object.getSize());
+            assertEquals(3, object.getSizeBytes());
             assertEquals("image/png", object.getContentType());
             assertEquals(2, requests.get());
         } finally { server.stop(0); }

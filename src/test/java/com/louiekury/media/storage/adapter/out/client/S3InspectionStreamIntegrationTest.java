@@ -51,7 +51,7 @@ class S3InspectionStreamIntegrationTest {
                     .responseBody(AbortableInputStream.create(body, aborts::incrementAndGet))
                     .build();
         })) {
-            assertEquals(3, storage.getMediaObjectMetadata("key").orElseThrow().getSize());
+            assertEquals(3, storage.getMediaObjectMetadata("key").orElseThrow().getSizeBytes());
             assertEquals(2, requests.get());
             assertEquals(0, reads.get());
             assertEquals(1, aborts.get());

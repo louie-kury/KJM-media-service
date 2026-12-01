@@ -20,12 +20,12 @@ public class CreateUploadJobCommand {
     private final Instant updatedAt;
     private final String fileName;
     private final String contentType;
-    private final Long fileSize;
+    private final Long fileSizeBytes;
 
     public static CreateUploadJobCommand of(UUID jobId, String objectKey, UUID uploaderId, MediaUsage usage,
-            Instant createdAt, Instant updatedAt, String fileName, String contentType, Long fileSize) {
+            Instant createdAt, Instant updatedAt, String fileName, String contentType, Long fileSizeBytes) {
         return builder().jobId(jobId).objectKey(objectKey).uploaderId(uploaderId).usage(usage)
                 .createdAt(createdAt).updatedAt(updatedAt).fileName(fileName).contentType(contentType)
-                .fileSize(fileSize).build();
+                .fileSizeBytes(fileSizeBytes).build();
     }
 }

@@ -20,7 +20,7 @@ public class CreateUploadJobService implements CreateUploadJobUseCase {
         Objects.requireNonNull(command, "command");
         UploadJob job = new UploadJob(command.getJobId(), command.getObjectKey(), command.getUploaderId(),
                 command.getUsage(), command.getCreatedAt(), command.getUpdatedAt(), command.getFileName(),
-                command.getContentType(), command.getFileSize());
+                command.getContentType(), command.getFileSizeBytes());
         UploadJobValidator.validate(job);
         port.createUploadJob(job);
     }

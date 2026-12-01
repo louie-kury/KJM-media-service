@@ -1,14 +1,12 @@
 package com.louiekury.media.upload.adapter.out.persistence;
 
-import com.louiekury.media.upload.application.UploadJobValidator;
+import com.louiekury.media.upload.application.model.GetPreparedUploadJobsQuery;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.upload.application.port.out.CreateUploadJobPort;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.domain.UploadJob;
-import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -38,15 +36,11 @@ public class UploadJobPersistenceAdapter implements CreateUploadJobPort, GetUplo
 
     @Override
     @Transactional(readOnly = true)
-    public List<UploadJob> getPreparedUploadJobs(Instant cutoff, int limit, UploadJobCursor cursor) {
-        Objects.requireNonNull(cutoff, "cutoff");
-        if (limit < 1 || limit > 100) {
-            throw new IllegalArgumentException("limit must be between 1 and 100");
-        }
-        Instant truncatedCutoff = cutoff.truncatedTo(ChronoUnit.MICROS);
-        UploadJobValidator.validateTime(truncatedCutoff);
-        LocalDateTime cutoffTime = LocalDateTime.ofInstant(truncatedCutoff, ZoneOffset.UTC);
-        var page = PageRequest.of(0, limit);
+    public List<UploadJob> getPreparedUploadJobs(GetPreparedUploadJobsQuery query) {
+        Objects.requireNonNull(query, "query");
+        LocalDateTime cutoffTime = LocalDateTime.ofInstant(query.getCutoff(), ZoneOffset.UTC);
+        UploadJobCursor cursor = query.getCursor();
+        var page = PageRequest.of(0, query.getLimit());
         List<UploadJobJpaEntity> jobs = cursor == null
                 ? repository.getPreparedBefore(cutoffTime, page)
                 : repository.getPreparedAfter(cutoffTime,

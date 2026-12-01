@@ -1,5 +1,6 @@
 package com.louiekury.media.upload.adapter.out.persistence;
 
+import com.louiekury.media.upload.application.model.GetPreparedUploadJobsQuery;
 import com.louiekury.media.storage.adapter.out.file.LocalTemporaryMediaFileAdapter;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
@@ -14,6 +15,8 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.shared.MediaUsage;
@@ -24,6 +27,7 @@ import javax.sql.DataSource;
 import java.io.ByteArrayInputStream;
 import java.io.PrintWriter;
 import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.sql.*;
 import java.time.Instant;
@@ -103,10 +107,10 @@ class UploadJobMySqlIntegrationTest {
             assertEquals(Instant.parse("2021-01-01T00:00:00.345678Z"), legacy.getUpdatedAt());
             assertNull(legacy.getFileName());
             assertNull(legacy.getContentType());
-            assertNull(legacy.getFileSize());
+            assertNull(legacy.getFileSizeBytes());
             assertEquals(List.of(legacy), repository.findPreparedBefore(legacy.getUpdatedAt(), 1,
                     UploadJobCursor.of(Instant.parse("2021-01-01T00:00:00Z"), legacyId)));
-            verifyPreparedUpload(context);
+            verifyPreparedUpload(context, isolated);
             var time = Instant.parse("2026-11-29T12:00:00.123456Z");
             var job = new UploadJob(UUID.randomUUID(), "파일/" + UUID.randomUUID(), UUID.randomUUID(), MediaUsage.PET_PROFILE, time, time);
             assertTrue(repository.findById(job.getJobId()).isEmpty());
@@ -211,39 +215,56 @@ class UploadJobMySqlIntegrationTest {
         assertInstanceOf(CharacterCodingException.class, error.getCause());
     }
 
-    private static void verifyPreparedUpload(ConfigurableApplicationContext context) {
+    private static void verifyPreparedUpload(ConfigurableApplicationContext context, DataSource isolated) {
         byte[] png = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 1, 2};
         UUID uploader = UUID.randomUUID();
         var requests = new AtomicInteger();
-        var visibleJob = new AtomicReference<UploadJob>();
+        var putKey = new AtomicReference<String>();
         var getJobs = context.getBean(GetUploadJobPort.class);
         var temporary = new LocalTemporaryMediaFileAdapter();
         var service = new CreatePreparedUploadService(new CreateMediaStorageService(
                 new CreateMediaValidationService(new MediaContentSignatureAdapter()),
                 (key, path, type, size) -> {
                     requests.incrementAndGet();
-                    var job = getJobs.getPreparedUploadJobs(Instant.now().plusSeconds(1), 100, null).stream()
-                            .filter(candidate -> key.equals(candidate.getObjectKey()))
-                            .findFirst().orElseThrow(() -> new AssertionError("upload job must be committed before PUT"));
-                    visibleJob.set(job);
+                    assertPreparedRowCommitted(isolated, key);
+                    putKey.set(key);
                     assertEquals("image/png", type.getMimeType());
                     assertEquals(png.length, size);
                     try { assertArrayEquals(png, Files.readAllBytes(path)); }
                     catch (java.io.IOException error) { throw new java.io.UncheckedIOException(error); }
                 }, temporary, temporary, temporary),
                 context.getBean(CreateUploadJobUseCase.class), "", java.time.Clock.systemUTC());
-        var result = service.createPreparedUpload(CreatePreparedUploadCommand.of(uploader, MediaUsage.PET_PROFILE,
-                "사진.png", "image/png", new ByteArrayInputStream(png)));
+        var outerTransaction = new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
+        var command = CreatePreparedUploadCommand.of(uploader, MediaUsage.PET_PROFILE,
+                "사진.png", "image/png", new ByteArrayInputStream(png));
+        var result = outerTransaction.execute(status -> service.createPreparedUpload(command));
+        assertNotNull(result);
         var job = getJobs.getUploadJob(result.getJobId()).orElseThrow();
         assertEquals(1, requests.get());
-        assertEquals(job.getJobId(), visibleJob.get().getJobId());
+        assertEquals(putKey.get(), job.getObjectKey());
         assertEquals(uploader, job.getUploaderId());
         assertEquals(MediaUsage.PET_PROFILE, job.getUsage());
         assertEquals("PREPARED", job.getStatus());
         assertEquals("사진.png", job.getFileName());
         assertEquals("image/png", job.getContentType());
-        assertEquals((long) png.length, job.getFileSize());
-        assertEquals(result.getStoredObject().getKey(), job.getObjectKey());
+        assertEquals((long) png.length, job.getFileSizeBytes());
+        assertEquals(result.getStorageResult().getKey(), job.getObjectKey());
+    }
+
+    private static void assertPreparedRowCommitted(DataSource isolated, String key) {
+        try (Connection connection = isolated.getConnection()) {
+            connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            try (PreparedStatement query = connection.prepareStatement(
+                    "SELECT COUNT(*) FROM upload_job WHERE object_key = ? AND status = 'PREPARED'")) {
+                query.setBytes(1, key.getBytes(StandardCharsets.UTF_8));
+                try (ResultSet rows = query.executeQuery()) {
+                    assertTrue(rows.next());
+                    assertEquals(1, rows.getInt(1), "PUT 직전 별도 연결에서 커밋된 준비 기록이 보여야 합니다");
+                }
+            }
+        } catch (SQLException error) {
+            throw new AssertionError("PUT 직전 준비 기록 조회 실패", error);
+        }
     }
 
     private static void assertDuplicate(org.junit.jupiter.api.function.Executable action) {
@@ -265,11 +286,11 @@ class UploadJobMySqlIntegrationTest {
         }
         void create(UploadJob job) {
             create.createUploadJob(CreateUploadJobCommand.of(job.getJobId(), job.getObjectKey(), job.getUploaderId(),
-                    job.getUsage(), job.getCreatedAt(), job.getUpdatedAt(), job.getFileName(), job.getContentType(), job.getFileSize()));
+                    job.getUsage(), job.getCreatedAt(), job.getUpdatedAt(), job.getFileName(), job.getContentType(), job.getFileSizeBytes()));
         }
         java.util.Optional<UploadJob> findById(UUID id) { return get.getUploadJob(id); }
         List<UploadJob> findPreparedBefore(Instant cutoff, int limit, UploadJobCursor cursor) {
-            return get.getPreparedUploadJobs(cutoff, limit, cursor);
+            return get.getPreparedUploadJobs(GetPreparedUploadJobsQuery.of(cutoff, limit, cursor));
         }
     }
 
