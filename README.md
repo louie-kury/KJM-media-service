@@ -27,8 +27,8 @@ Windows에서 테스트:
 | 명령 | 실행 범위 |
 | --- | --- |
 | `.\gradlew.bat test -x s3MockTest` | 단위·구조 검사와 전용 서버가 필요 없는 통합 검사. 실제 시그니처 판별, Spring Bean 조립, 루프백 HTTP 통신을 포함합니다. |
-| `.\gradlew.bat s3MockTest` | 격리 런타임에서 S3Mock과 AWS SDK를 연결하는 저장·읽기 통합 검사 |
-| `.\gradlew.bat mysqlTest` | 아래 환경 변수를 사용하는 실제 MySQL 통합 검사 |
+| `.\gradlew.bat s3MockTest` | S3Mock과 AWS SDK를 연결하는 저장·읽기 통합 검사와 S3 읽기의 루프백 HTTP·입력 검증 7건 |
+| `.\gradlew.bat mysqlTest --rerun` | 현재 접속 설정으로 실제 MySQL 통합 검사를 매번 다시 실행합니다. |
 
 각 태스크의 JUnit XML은 `build/test-results/<태스크명>/TEST-*.xml`에 생성됩니다.
 
@@ -46,7 +46,7 @@ try {
     $secureMediaTestPassword = Read-Host 'MySQL 테스트 계정 비밀번호' -AsSecureString
     $mediaTestCredential = [System.Management.Automation.PSCredential]::new('media_test_user', $secureMediaTestPassword)
     $env:MEDIA_TEST_DB_PASSWORD = $mediaTestCredential.GetNetworkCredential().Password
-    .\gradlew.bat mysqlTest
+    .\gradlew.bat mysqlTest --rerun
 } finally {
     $env:MEDIA_TEST_JDBC_URL = $previousMediaTestUrl
     $env:MEDIA_TEST_DB_USER = $previousMediaTestUser
