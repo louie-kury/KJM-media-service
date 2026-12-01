@@ -6,6 +6,7 @@ import com.louiekury.media.global.config.MediaConfiguration;
 import com.louiekury.media.storage.application.fixture.InternalHelper;
 import com.louiekury.media.storage.application.port.out.GetMediaObjectMetadataPort;
 import jakarta.persistence.EntityManager;
+import java.net.http.HttpClient;
 import java.sql.Connection;
 import org.hibernate.Session;
 import org.springframework.context.ApplicationContext;
@@ -37,6 +38,7 @@ public class ArchitectureExamples {
 
     @Service
     public static class TechnicalDependencyService {
+        HttpClient http;
         MediaConfiguration configuration;
         RootConfiguration rootConfiguration;
         ModuleConfiguration moduleConfiguration;

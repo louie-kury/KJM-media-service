@@ -1,6 +1,7 @@
 package com.louiekury.media;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.slices;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -8,9 +9,12 @@ import com.louiekury.media.config.fixture.RootConfiguration;
 import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.fixture.InvalidBusinessError;
 import com.louiekury.media.fixtureone.adapter.in.InboundDependencyExamples;
+import com.louiekury.media.fixtureone.adapter.out.AllowedHttpAdapter;
 import com.louiekury.media.fixtureone.application.ArchitectureExamples;
+import com.louiekury.media.fixtureone.application.GenericContractExamples;
 import com.louiekury.media.fixtureone.application.InvalidNewModuleDependency;
 import com.louiekury.media.fixtureone.application.port.in.query.FixtureQuery;
+import com.louiekury.media.fixtureone.application.port.in.query.CatalogQuery;
 import com.louiekury.media.fixtureone.config.ModuleConfiguration;
 import com.louiekury.media.fixtureone.domain.DomainTechnicalDependencies;
 import com.louiekury.media.global.config.MediaConfiguration;
@@ -24,6 +28,7 @@ import com.louiekury.media.storage.application.port.out.GetMediaObjectMetadataPo
 import com.louiekury.media.storage.domain.fixture.InternalDomain;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
 import com.louiekury.media.upload.domain.UploadJob;
+import com.louiekury.media.upload.fixture.GenericContractConsumers;
 import com.louiekury.media.upload.fixture.InvalidAdapterDependency;
 import com.louiekury.media.upload.fixture.InvalidDomainDependency;
 import com.louiekury.media.upload.fixture.InvalidServiceDependency;
@@ -37,12 +42,18 @@ import com.tngtech.archunit.core.domain.JavaModifier;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchRule;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.ResolvableType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
@@ -54,7 +65,7 @@ class ArchitectureConventionTest {
     private static final Set<String> BUSINESS_LAYERS = Set.of("application", "domain", "adapter");
     private static final List<String> TECHNOLOGY_PACKAGES = List.of("org.springframework", "jakarta.persistence",
             "jakarta.transaction", "org.hibernate", "java.sql", "javax.sql", "software.amazon.awssdk",
-            "com.fasterxml.jackson", "tools.jackson");
+            "com.fasterxml.jackson", "tools.jackson", "java.net.http");
     private static final JavaClasses CLASSES = new ClassFileImporter()
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
             .importPackages(ROOT);
@@ -182,6 +193,67 @@ class ArchitectureConventionTest {
     }
 
     @Test
+    @DisplayName("서비스 구현체 배열 주입을 탐지하고 입력 포트 배열은 허용한다")
+    void detectsServiceImplementationArrays() {
+        var examples = new ClassFileImporter().importClasses(InboundDependencyExamples.InvalidArrayFieldAdapter.class,
+                InboundDependencyExamples.InvalidArrayConstructorAdapter.class,
+                InboundDependencyExamples.InvalidGenericArrayAdapter.class,
+                InboundDependencyExamples.ValidPortArrayAdapter.class, ArchitectureExamples.AllowedService.class,
+                FixtureQuery.class);
+        var violations = serviceInjectionViolations(examples);
+        assertAll(
+                () -> assertDependency(violations, InboundDependencyExamples.InvalidArrayFieldAdapter.class,
+                        ArchitectureExamples.AllowedService.class),
+                () -> assertDependency(violations, InboundDependencyExamples.InvalidArrayConstructorAdapter.class,
+                        ArchitectureExamples.AllowedService.class),
+                () -> assertDependency(violations, InboundDependencyExamples.InvalidGenericArrayAdapter.class,
+                        ArchitectureExamples.AllowedService.class),
+                () -> assertFalse(violations.stream().anyMatch(dependency -> dependency.getOriginClass()
+                        .isEquivalentTo(InboundDependencyExamples.ValidPortArrayAdapter.class)), violations::toString));
+    }
+
+    @Test
+    @DisplayName("공개 포트가 상속한 제네릭 메서드의 입력과 결과만 다른 모듈에 공개한다")
+    void resolvesInheritedGenericInputContracts() {
+        var examples = new ClassFileImporter().importClasses(UploadJob.class, CatalogQuery.class,
+                GenericContractExamples.Lookup.class, GenericContractExamples.RelayedLookup.class,
+                GenericContractExamples.Request.class, GenericContractExamples.View.class,
+                GenericContractExamples.Unused.class, GenericContractConsumers.PublicContractConsumer.class,
+                GenericContractConsumers.InvalidConsumer.class);
+        var violations = crossModuleInternalViolations(examples);
+        assertDependency(violations, GenericContractConsumers.InvalidConsumer.class, GenericContractExamples.Unused.class);
+        assertFalse(violations.stream().anyMatch(dependency -> dependency.getOriginClass()
+                .isEquivalentTo(GenericContractConsumers.PublicContractConsumer.class)), violations::toString);
+    }
+
+    @Test
+    @DisplayName("공개 포트 제네릭 메서드의 모든 교차 상한을 다른 모듈에 공개한다")
+    void exposesAllIntersectionBoundsOfPublicPort() {
+        var examples = new ClassFileImporter().importClasses(UploadJob.class, CatalogQuery.class,
+                GenericContractExamples.BoundedLookup.class, GenericContractExamples.PrimaryBound.class,
+                GenericContractExamples.SecondaryBound.class, GenericContractConsumers.IntersectionBoundConsumer.class);
+        var violations = crossModuleInternalViolations(examples);
+        assertNoViolations(violations);
+    }
+
+    @Test
+    @DisplayName("JDK HTTP 기술 의존은 도메인·애플리케이션에서 탐지하고 출력 어댑터에서는 허용한다")
+    void restrictsJdkHttpClientToOutboundAdapter() {
+        var examples = new ClassFileImporter().importClasses(DomainTechnicalDependencies.class,
+                ArchitectureExamples.TechnicalDependencyService.class, AllowedHttpAdapter.class);
+        var domainViolations = domainRule().evaluate(examples).getFailureReport().getDetails();
+        var applicationViolations = applicationViolations(examples);
+        assertAll(
+                () -> assertReported(domainViolations, DomainTechnicalDependencies.class, HttpClient.class),
+                () -> assertDependency(applicationViolations, ArchitectureExamples.TechnicalDependencyService.class,
+                        HttpClient.class),
+                () -> assertFalse(domainViolations.stream().anyMatch(detail -> detail.contains(URI.class.getName())
+                        || detail.contains(AllowedHttpAdapter.class.getName())), domainViolations::toString),
+                () -> assertFalse(applicationViolations.stream().anyMatch(dependency -> dependency.getOriginClass()
+                        .isEquivalentTo(AllowedHttpAdapter.class)), applicationViolations::toString));
+    }
+
+    @Test
     @DisplayName("서비스 어노테이션을 허용하고 같은 서비스의 기술 타입 사용은 탐지한다")
     void verifiesServiceAnnotationAllowance() {
         var examples = new ClassFileImporter().importClasses(ArchitectureExamples.AllowedService.class,
@@ -257,17 +329,42 @@ class ArchitectureConventionTest {
 
     private static Set<JavaClass> publicContracts(JavaClasses candidates) {
         return candidates.stream().filter(ArchitectureConventionTest::isPublicInputPort)
-                .flatMap(port -> Stream.concat(Stream.of(port), port.getAllMethods().stream()
-                        .filter(method -> method.getModifiers().contains(JavaModifier.PUBLIC)
-                                && !method.getModifiers().contains(JavaModifier.STATIC))
-                        .flatMap(method -> Stream.concat(Stream.of(method.getReturnType()),
-                                method.getParameterTypes().stream()))
-                        .flatMap(type -> type.getAllInvolvedRawTypes().stream())
+                .flatMap(port -> Stream.concat(Stream.of(port), publicSignatureTypeNames(port)
+                        .distinct().filter(candidates::contain).map(candidates::get)
                         .filter(type -> module(type).equals(module(port)))
                         .filter(type -> "application".equals(layer(type))
                                 && !inside(type, module(type) + ".application.port.out")
                                 && type.getModifiers().contains(JavaModifier.PUBLIC) && !isServiceImplementation(type))))
                 .collect(Collectors.toSet());
+    }
+
+    private static Stream<String> publicSignatureTypeNames(JavaClass port) {
+        Class<?> context = port.reflect();
+        return port.getAllMethods().stream()
+                .filter(method -> method.getModifiers().contains(JavaModifier.PUBLIC)
+                        && !method.getModifiers().contains(JavaModifier.STATIC))
+                .flatMap(method -> {
+                    // ArchUnit retains declared intersection bounds that ResolvableType resolves to one class.
+                    var declared = Stream.concat(Stream.of(method.getReturnType()), method.getParameterTypes().stream())
+                            .flatMap(type -> type.getAllInvolvedRawTypes().stream()).map(JavaClass::getName);
+                    var reflected = method.reflect();
+                    var resolved = Stream.concat(Stream.of(ResolvableType.forMethodReturnType(reflected, context)),
+                                    IntStream.range(0, reflected.getParameterCount()).mapToObj(index ->
+                                            ResolvableType.forMethodParameter(reflected, index, context)))
+                            .flatMap(type -> resolvedTypes(type, new HashSet<>())).map(Class::getName);
+                    return Stream.concat(declared, resolved);
+                });
+    }
+
+    private static Stream<Class<?>> resolvedTypes(ResolvableType type, Set<ResolvableType> visited) {
+        if (type == ResolvableType.NONE || !visited.add(type)) {
+            return Stream.empty();
+        }
+        if (type.isArray()) {
+            return resolvedTypes(type.getComponentType(), visited);
+        }
+        return Stream.concat(Stream.ofNullable(type.resolve()),
+                Arrays.stream(type.getGenerics()).flatMap(argument -> resolvedTypes(argument, visited)));
     }
 
     private static boolean isPublicInputPort(JavaClass type) {
@@ -294,6 +391,7 @@ class ArchitectureConventionTest {
                                     type.getConstructors().stream().flatMap(constructor -> constructor.getParameterTypes()
                                             .stream()))
                             .flatMap(typeReference -> typeReference.getAllInvolvedRawTypes().stream())
+                            .map(JavaClass::getBaseComponentType)
                             .filter(target -> !type.equals(target) && module(type).equals(module(target)))
                             .filter(ArchitectureConventionTest::isServiceImplementation).collect(Collectors.toSet());
                     return type.getDirectDependenciesFromSelf().stream()
@@ -301,10 +399,12 @@ class ArchitectureConventionTest {
                             .filter(dependency -> {
                                 String description = dependency.getDescription();
                                 return (description.startsWith("Field ") && (description.contains(" has type ")
-                                        || description.contains(" has generic type ")))
+                                        || description.contains(" has generic type ")
+                                        || description.contains(" depends on component type ")))
                                         || (description.startsWith("Constructor ")
                                         && (description.contains(" has parameter of type ")
-                                        || description.contains(" has generic parameter type ")));
+                                        || description.contains(" has generic parameter type ")
+                                        || description.contains(" depends on component type ")));
                             });
                 }).sorted().toList();
     }
