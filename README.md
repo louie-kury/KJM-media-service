@@ -28,10 +28,13 @@ Windows에서 테스트:
 | 명령 | 실행 범위 |
 | --- | --- |
 | `.\gradlew.bat test -x s3MockTest` | 단위·구조 검사와 전용 서버가 필요 없는 통합 검사. 실제 시그니처 판별, Spring Bean 조립, 루프백 HTTP 통신을 포함합니다. |
+| `.\gradlew.bat test --tests '*ArchitectureConventionTest' -x s3MockTest` | 미디어 구조 검사와 허용·위반 예제만 실행합니다. |
 | `.\gradlew.bat s3MockTest` | S3Mock과 AWS SDK를 연결하는 저장·읽기 통합 검사와 S3 읽기의 루프백 HTTP·입력 검증 7건 |
 | `.\gradlew.bat mysqlTest --rerun` | 현재 접속 설정으로 실제 MySQL 통합 검사를 매번 다시 실행합니다. |
 
 각 태스크의 JUnit XML은 `build/test-results/<태스크명>/TEST-*.xml`에 생성됩니다.
+
+`ArchitectureConventionTest`는 운영 클래스에서 `com.louiekury.media.<업무 모듈>.<계층>`의 계층이 `application`, `domain`, `adapter` 중 하나인 패키지를 찾아 새 업무 모듈도 자동으로 확인합니다. 루트의 `global`, `config`, `shared`, `domain`은 공통 패키지로 취급합니다. 모듈 간 참조는 상대 모듈의 공개 입력 포트와 그 시그니처에서 사용하는 공개 애플리케이션 모델을 통해 연결합니다.
 
 실제 MySQL 통합 테스트는 일반 `test`에서 제외되며 별도로 실행합니다. 테스트는 접속한 서버에 임의 이름의 `media_test_...` 데이터베이스를 생성하고 그 안에서 마이그레이션과 테이블 읽기·쓰기 등을 실행한 뒤 데이터베이스를 삭제합니다. **애플리케이션 데이터가 없는 격리된 테스트 전용 MySQL 서버**를 사용하세요. 테스트 계정에는 해당 임시 데이터베이스의 `CREATE`·`DROP`과 내부 테이블 생성·조회·삽입 등 테스트에 필요한 권한이 필요합니다. 강제 종료 등으로 정리가 중단되면 임시 데이터베이스가 남을 수 있습니다.
 
