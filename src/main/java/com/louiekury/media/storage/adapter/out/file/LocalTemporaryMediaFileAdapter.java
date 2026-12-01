@@ -8,14 +8,19 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-public class LocalTemporaryMediaFileAdapter implements CreateTemporaryMediaFilePort,
-        GetTemporaryMediaFileOutputPort, DeleteTemporaryMediaFilePort {
+public class LocalTemporaryMediaFileAdapter
+    implements
+        CreateTemporaryMediaFilePort,
+        GetTemporaryMediaFileOutputPort,
+        DeleteTemporaryMediaFilePort {
     public Path createTemporaryMediaFile() throws IOException {
         return Files.createTempFile("media-", ".tmp");
     }
+
     public OutputStream getTemporaryMediaFileOutput(Path path) throws IOException {
         return Files.newOutputStream(path);
     }
+
     public void deleteTemporaryMediaFile(Path path) throws IOException {
         Files.deleteIfExists(path);
     }

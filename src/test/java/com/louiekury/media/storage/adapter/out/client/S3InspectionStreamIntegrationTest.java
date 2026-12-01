@@ -46,10 +46,11 @@ class S3InspectionStreamIntegrationTest {
             if (requests.getAndIncrement() == 0) {
                 return notFound();
             }
-            return HttpExecuteResponse.builder()
-                    .response(SdkHttpResponse.builder().statusCode(200).putHeader("Content-Length", "3").build())
-                    .responseBody(AbortableInputStream.create(body, aborts::incrementAndGet))
-                    .build();
+            return HttpExecuteResponse
+                .builder()
+                .response(SdkHttpResponse.builder().statusCode(200).putHeader("Content-Length", "3").build())
+                .responseBody(AbortableInputStream.create(body, aborts::incrementAndGet))
+                .build();
         })) {
             assertEquals(3, storage.getMediaObjectMetadata("key").orElseThrow().getSizeBytes());
             assertEquals(2, requests.get());
@@ -99,9 +100,7 @@ class S3InspectionStreamIntegrationTest {
     }
 
     private static HttpExecuteResponse notFound() {
-        return HttpExecuteResponse.builder()
-                .response(SdkHttpResponse.builder().statusCode(404).build())
-                .build();
+        return HttpExecuteResponse.builder().response(SdkHttpResponse.builder().statusCode(404).build()).build();
     }
 
     private static S3MediaObjectStorageAdapter createStorage(HttpCall httpCall) {
@@ -115,16 +114,21 @@ class S3InspectionStreamIntegrationTest {
                     }
 
                     @Override
-                    public void abort() { }
+                    public void abort() {
+                    }
                 };
             }
 
             @Override
-            public void close() { }
+            public void close() {
+            }
         };
-        var builder = S3Client.builder().httpClient(httpClient).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .forcePathStyle(true);
+        var builder = S3Client
+            .builder()
+            .httpClient(httpClient)
+            .region(Region.US_EAST_1)
+            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+            .forcePathStyle(true);
         return new S3MediaObjectStorageAdapter(builder, "test-bucket");
     }
 

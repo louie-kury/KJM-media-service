@@ -1,14 +1,14 @@
 package com.louiekury.media.upload.adapter.out.persistence;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class UploadJobPersistenceMapperTest {
     private final UploadJobPersistenceMapper mapper = new UploadJobPersistenceMapper();
@@ -31,7 +31,17 @@ class UploadJobPersistenceMapperTest {
 
     private UploadJobJpaEntity entity(byte[] key) {
         var time = LocalDateTime.of(2026, 12, 1, 0, 0);
-        return new UploadJobJpaEntity(new byte[16], key, new byte[16], "PET_PROFILE", "PREPARED",
-                time, time, null, null, null);
+        return new UploadJobJpaEntity(
+            new byte[16],
+            key,
+            new byte[16],
+            "PET_PROFILE",
+            "PREPARED",
+            time,
+            time,
+            null,
+            null,
+            null
+        );
     }
 }

@@ -23,8 +23,12 @@ import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 
-public class S3MediaObjectStorageAdapter implements CreateMediaObjectPort, GetMediaObjectPort,
-        GetMediaObjectMetadataPort, AutoCloseable {
+public class S3MediaObjectStorageAdapter
+    implements
+        CreateMediaObjectPort,
+        GetMediaObjectPort,
+        GetMediaObjectMetadataPort,
+        AutoCloseable {
     private final S3Client client;
     private final String bucket;
 
@@ -33,8 +37,10 @@ public class S3MediaObjectStorageAdapter implements CreateMediaObjectPort, GetMe
             throw new IllegalArgumentException("bucket is required");
         }
         this.bucket = bucket;
-        this.client = Objects.requireNonNull(builder)
-                .overrideConfiguration(c -> c.retryStrategy(r -> r.maxAttempts(1))).build();
+        this.client = Objects
+            .requireNonNull(builder)
+            .overrideConfiguration(c -> c.retryStrategy(r -> r.maxAttempts(1)))
+            .build();
     }
 
     @Override
@@ -43,10 +49,20 @@ public class S3MediaObjectStorageAdapter implements CreateMediaObjectPort, GetMe
             throw new IllegalArgumentException("key is required");
         }
         try {
-            var response = client.headObject(HeadObjectRequest.builder().bucket(bucket).key(key)
-                    .checksumMode(ChecksumMode.ENABLED).build());
-            return Optional.of(observed(key, response.contentLength(), response.contentType(),
-                    response.checksumSHA256(), response.checksumTypeAsString()));
+            var response = client
+                .headObject(
+                    HeadObjectRequest.builder().bucket(bucket).key(key).checksumMode(ChecksumMode.ENABLED).build()
+                );
+            return Optional
+                .of(
+                    observed(
+                        key,
+                        response.contentLength(),
+                        response.contentType(),
+                        response.checksumSHA256(),
+                        response.checksumTypeAsString()
+                    )
+                );
         } catch (S3Exception error) {
             if (error.statusCode() == 404) {
                 return inspectWithGet(key);
@@ -59,12 +75,22 @@ public class S3MediaObjectStorageAdapter implements CreateMediaObjectPort, GetMe
 
     private Optional<ObservedObject> inspectWithGet(String key) {
         try {
-            var stream = client.getObject(GetObjectRequest.builder().bucket(bucket).key(key)
-                    .checksumMode(ChecksumMode.ENABLED).build());
+            var stream = client
+                .getObject(
+                    GetObjectRequest.builder().bucket(bucket).key(key).checksumMode(ChecksumMode.ENABLED).build()
+                );
             try {
                 var response = stream.response();
-                return Optional.of(observed(key, response.contentLength(), response.contentType(),
-                        response.checksumSHA256(), response.checksumTypeAsString()));
+                return Optional
+                    .of(
+                        observed(
+                            key,
+                            response.contentLength(),
+                            response.contentType(),
+                            response.checksumSHA256(),
+                            response.checksumTypeAsString()
+                        )
+                    );
             } finally {
                 stream.abort();
             }
@@ -79,14 +105,22 @@ public class S3MediaObjectStorageAdapter implements CreateMediaObjectPort, GetMe
         }
     }
 
-    private ObservedObject observed(String key, Long sizeBytes, String contentType,
-            String checksum, String checksumType) {
+    private ObservedObject observed(
+        String key,
+        Long sizeBytes,
+        String contentType,
+        String checksum,
+        String checksumType
+    ) {
         if (sizeBytes == null || sizeBytes < 0) {
-            throw new StorageException(StorageFailure.STORAGE_READ_ERROR, key,
-                    new IllegalStateException("invalid object length"));
+            throw new StorageException(
+                StorageFailure.STORAGE_READ_ERROR,
+                key,
+                new IllegalStateException("invalid object length")
+            );
         }
-        return ObservedObject.of(key, sizeBytes, contentType,
-                "FULL_OBJECT".equals(checksumType) ? checksum : null, checksumType);
+        return ObservedObject
+            .of(key, sizeBytes, contentType, "FULL_OBJECT".equals(checksumType) ? checksum : null, checksumType);
     }
 
     @Override
@@ -134,7 +168,8 @@ public class S3MediaObjectStorageAdapter implements CreateMediaObjectPort, GetMe
         } catch (S3Exception error) {
             String code = error.awsErrorDetails() == null ? null : error.awsErrorDetails().errorCode();
             StorageFailure failure = error.statusCode() == 404 && "NoSuchKey".equals(code)
-                    ? StorageFailure.OBJECT_NOT_FOUND : StorageFailure.STORAGE_READ_ERROR;
+                ? StorageFailure.OBJECT_NOT_FOUND
+                : StorageFailure.STORAGE_READ_ERROR;
             throw new StorageException(failure, key, error);
         } catch (SdkClientException error) {
             throw new StorageException(StorageFailure.STORAGE_READ_ERROR, key, error);
@@ -144,21 +179,24 @@ public class S3MediaObjectStorageAdapter implements CreateMediaObjectPort, GetMe
     @Override
     public void createMediaObject(String key, Path file, MediaType type, long sizeBytes) {
         PutObjectRequest request = PutObjectRequest
-        .builder()
-        .bucket(bucket)
-        .key(key)
-        .ifNoneMatch("*")
-        .contentType(type.getMimeType())
-        .contentLength(sizeBytes)
-        .build();
+            .builder()
+            .bucket(bucket)
+            .key(key)
+            .ifNoneMatch("*")
+            .contentType(type.getMimeType())
+            .contentLength(sizeBytes)
+            .build();
         try {
             client.putObject(request, RequestBody.fromFile(file));
         } catch (S3Exception error) {
             int status = error.statusCode();
-            StorageFailure failure = status == 412 ? StorageFailure.KEY_CONFLICT
-                    : status == 409 ? StorageFailure.STORAGE_CONCURRENT_CONFLICT
+            StorageFailure failure = status == 412
+                ? StorageFailure.KEY_CONFLICT
+                : status == 409
+                    ? StorageFailure.STORAGE_CONCURRENT_CONFLICT
                     : (status >= 400 && status < 500 && status != 408)
-                    ? StorageFailure.STORAGE_REJECTED : StorageFailure.STORAGE_OUTCOME_UNKNOWN;
+                        ? StorageFailure.STORAGE_REJECTED
+                        : StorageFailure.STORAGE_OUTCOME_UNKNOWN;
             throw new StorageException(failure, key, error);
         } catch (SdkClientException error) {
             throw new StorageException(StorageFailure.STORAGE_OUTCOME_UNKNOWN, key, error);

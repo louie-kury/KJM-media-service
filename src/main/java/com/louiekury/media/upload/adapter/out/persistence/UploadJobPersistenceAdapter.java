@@ -51,10 +51,14 @@ public class UploadJobPersistenceAdapter implements CreateUploadJobPort, GetUplo
         UploadJobCursor cursor = query.getCursor();
         var page = PageRequest.of(0, query.getLimit());
         List<UploadJobJpaEntity> jobs = cursor == null
-                ? repository.getPreparedBefore(cutoffTime, page)
-                : repository.getPreparedAfter(cutoffTime,
-                        LocalDateTime.ofInstant(cursor.getUpdatedAt(), ZoneOffset.UTC),
-                        mapper.toBytes(cursor.getJobId()), page);
+            ? repository.getPreparedBefore(cutoffTime, page)
+            : repository
+                .getPreparedAfter(
+                    cutoffTime,
+                    LocalDateTime.ofInstant(cursor.getUpdatedAt(), ZoneOffset.UTC),
+                    mapper.toBytes(cursor.getJobId()),
+                    page
+                );
         return jobs.stream().map(mapper::toDomain).toList();
     }
 }

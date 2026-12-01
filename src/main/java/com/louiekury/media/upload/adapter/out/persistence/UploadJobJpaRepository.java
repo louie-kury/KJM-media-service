@@ -35,7 +35,10 @@ public interface UploadJobJpaRepository extends JpaRepository<UploadJobJpaEntity
               AND (updated_at > :cursorTime OR (updated_at = :cursorTime AND job_uuid > :cursorId))
             ORDER BY updated_at, job_uuid
             """, nativeQuery = true)
-    List<UploadJobJpaEntity> getPreparedAfter(@Param("cutoff") LocalDateTime cutoff,
-            @Param("cursorTime") LocalDateTime cursorTime, @Param("cursorId") byte[] cursorId,
-            Pageable pageable);
+    List<UploadJobJpaEntity> getPreparedAfter(
+        @Param("cutoff") LocalDateTime cutoff,
+        @Param("cursorTime") LocalDateTime cursorTime,
+        @Param("cursorId") byte[] cursorId,
+        Pageable pageable
+    );
 }

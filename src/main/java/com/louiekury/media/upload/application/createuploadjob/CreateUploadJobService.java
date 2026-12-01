@@ -18,9 +18,17 @@ public class CreateUploadJobService implements CreateUploadJobUseCase {
         if (command == null) {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "command is required");
         }
-        UploadJob job = new UploadJob(command.getJobId(), command.getObjectKey(), command.getUploaderId(),
-                command.getUsage(), command.getCreatedAt(), command.getUpdatedAt(), command.getFileName(),
-                command.getContentType(), command.getFileSizeBytes());
+        UploadJob job = new UploadJob(
+            command.getJobId(),
+            command.getObjectKey(),
+            command.getUploaderId(),
+            command.getUsage(),
+            command.getCreatedAt(),
+            command.getUpdatedAt(),
+            command.getFileName(),
+            command.getContentType(),
+            command.getFileSizeBytes()
+        );
         UploadJobValidator.validate(job);
         port.createUploadJob(job);
     }

@@ -36,13 +36,16 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
     /** 입력 스트림은 호출자가 닫습니다. */
     @Override
     public CreateMediaStorageResult createMediaStorage(CreateMediaStorageCommand command) {
-        return createMediaStorage(command, validated -> {});
+        return createMediaStorage(command, validated -> {
+        });
     }
 
     /** 검사가 끝난 임시 파일을 전송합니다. beforePut이 실패하면 PUT을 건너뛰고 임시 파일을 정리합니다. */
     @Override
-    public CreateMediaStorageResult createMediaStorage(CreateMediaStorageCommand command,
-            Consumer<CreateMediaValidationResult> beforePut) {
+    public CreateMediaStorageResult createMediaStorage(
+        CreateMediaStorageCommand command,
+        Consumer<CreateMediaValidationResult> beforePut
+    ) {
         Objects.requireNonNull(beforePut);
         if (command == null) {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "command is required");
@@ -62,8 +65,17 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
         try {
             CreateMediaValidationResult validated;
             try (OutputStream output = getTemporaryFileOutput.getTemporaryMediaFileOutput(file)) {
-                validated = validator.createMediaValidation(CreateMediaValidationCommand.of(command.getUsage(),
-                        command.getFileName(), command.getContentType(), command.getInput(), output));
+                validated = validator
+                    .createMediaValidation(
+                        CreateMediaValidationCommand
+                            .of(
+                                command.getUsage(),
+                                command.getFileName(),
+                                command.getContentType(),
+                                command.getInput(),
+                                output
+                            )
+                    );
             } catch (IOException error) {
                 throw new StorageException(StorageFailure.TEMPORARY_FILE_ERROR, key, error);
             }

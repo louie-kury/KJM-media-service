@@ -13,21 +13,35 @@ import java.util.UUID;
 
 public class UploadJobPersistenceMapper {
     public UploadJobJpaEntity toEntity(UploadJob job) {
-        return new UploadJobJpaEntity(toBytes(job.getJobId()), job.getObjectKey().getBytes(StandardCharsets.UTF_8),
-                toBytes(job.getUploaderId()), job.getUsage().name(), job.getStatus(),
-                LocalDateTime.ofInstant(job.getCreatedAt(), ZoneOffset.UTC),
-                LocalDateTime.ofInstant(job.getUpdatedAt(), ZoneOffset.UTC), job.getFileName(),
-                job.getContentType(), job.getFileSizeBytes());
+        return new UploadJobJpaEntity(
+            toBytes(job.getJobId()),
+            job.getObjectKey().getBytes(StandardCharsets.UTF_8),
+            toBytes(job.getUploaderId()),
+            job.getUsage().name(),
+            job.getStatus(),
+            LocalDateTime.ofInstant(job.getCreatedAt(), ZoneOffset.UTC),
+            LocalDateTime.ofInstant(job.getUpdatedAt(), ZoneOffset.UTC),
+            job.getFileName(),
+            job.getContentType(),
+            job.getFileSizeBytes()
+        );
     }
 
     public UploadJob toDomain(UploadJobJpaEntity entity) {
         if (!"PREPARED".equals(entity.getStatus())) {
             throw new IllegalStateException("Unexpected upload job status");
         }
-        UploadJob job = new UploadJob(toUuid(entity.getId()), decodeObjectKey(entity.getObjectKey()),
-                toUuid(entity.getUploaderId()), MediaUsage.valueOf(entity.getUsage()),
-                entity.getCreatedAt().toInstant(ZoneOffset.UTC), entity.getUpdatedAt().toInstant(ZoneOffset.UTC),
-                entity.getFileName(), entity.getContentType(), entity.getFileSizeBytes());
+        UploadJob job = new UploadJob(
+            toUuid(entity.getId()),
+            decodeObjectKey(entity.getObjectKey()),
+            toUuid(entity.getUploaderId()),
+            MediaUsage.valueOf(entity.getUsage()),
+            entity.getCreatedAt().toInstant(ZoneOffset.UTC),
+            entity.getUpdatedAt().toInstant(ZoneOffset.UTC),
+            entity.getFileName(),
+            entity.getContentType(),
+            entity.getFileSizeBytes()
+        );
         try {
             UploadJobValidator.validate(job);
         } catch (BusinessException failure) {
@@ -37,10 +51,11 @@ public class UploadJobPersistenceMapper {
     }
 
     public byte[] toBytes(UUID id) {
-        return ByteBuffer.allocate(16)
-                .putLong(id.getMostSignificantBits())
-                .putLong(id.getLeastSignificantBits())
-                .array();
+        return ByteBuffer
+            .allocate(16)
+            .putLong(id.getMostSignificantBits())
+            .putLong(id.getLeastSignificantBits())
+            .array();
     }
 
     private UUID toUuid(byte[] bytes) {

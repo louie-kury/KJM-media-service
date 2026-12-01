@@ -9,8 +9,10 @@ public final class PreparedUploadException extends BusinessException {
     private final UUID jobId;
 
     public PreparedUploadException(UUID jobId, RuntimeException cause) {
-        super(cause instanceof BusinessException business ? business.getErrorCode() : ErrorCode.PREPARED_UPLOAD_FAILED,
-                cause);
+        super(
+            cause instanceof BusinessException business ? business.getErrorCode() : ErrorCode.PREPARED_UPLOAD_FAILED,
+            cause
+        );
         this.jobId = jobId;
     }
 

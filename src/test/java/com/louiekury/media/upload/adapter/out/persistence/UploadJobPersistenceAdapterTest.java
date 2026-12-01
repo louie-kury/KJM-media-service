@@ -2,7 +2,6 @@ package com.louiekury.media.upload.adapter.out.persistence;
 
 import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
-import org.junit.jupiter.api.function.Executable;
 import com.louiekury.media.upload.application.model.GetPreparedUploadJobsQuery;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import java.lang.reflect.Proxy;
@@ -11,7 +10,12 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.function.Executable;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class UploadJobPersistenceAdapterTest {
     private static final Instant CUTOFF = Instant.parse("2026-11-29T12:00:00Z");
@@ -21,18 +25,19 @@ class UploadJobPersistenceAdapterTest {
     void invalidCutoffIsRejectedBeforeRepositoryAccess() {
         var called = new AtomicBoolean();
         var adapter = adapter(called);
-        for (Instant invalid : new Instant[]{Instant.MIN, Instant.MAX,
-                Instant.parse("0999-12-31T23:59:59.999999Z"), Instant.parse("+10000-01-01T00:00:00Z")}) {
+        for (Instant invalid : new Instant[]{Instant.MIN, Instant.MAX, Instant.parse("0999-12-31T23:59:59.999999Z"),
+                Instant.parse("+10000-01-01T00:00:00Z")}) {
             called.set(false);
-            assertInvalidQuery(
-                    () -> adapter.getPreparedUploadJobs(GetPreparedUploadJobsQuery.of(invalid, 1, null)));
+            assertInvalidQuery(() -> adapter.getPreparedUploadJobs(GetPreparedUploadJobsQuery.of(invalid, 1, null)));
             assertFalse(called.get());
         }
         for (Instant valid : new Instant[]{Instant.parse("1000-01-01T00:00:00Z"),
                 Instant.parse("9999-12-31T23:59:59.999999999Z")}) {
             called.set(false);
-            assertThrows(IllegalStateException.class,
-                    () -> adapter.getPreparedUploadJobs(GetPreparedUploadJobsQuery.of(valid, 1, null)));
+            assertThrows(
+                IllegalStateException.class,
+                () -> adapter.getPreparedUploadJobs(GetPreparedUploadJobsQuery.of(valid, 1, null))
+            );
             assertTrue(called.get());
         }
     }
@@ -46,16 +51,23 @@ class UploadJobPersistenceAdapterTest {
                 Instant.parse("0999-12-31T23:59:59.999999Z"), Instant.parse("+10000-01-01T00:00:00Z")}) {
             called.set(false);
             assertInvalidQuery(
-                    () -> adapter.getPreparedUploadJobs(GetPreparedUploadJobsQuery.of(
-                            CUTOFF, 1, UploadJobCursor.of(invalid, UUID.randomUUID()))));
+                () -> adapter
+                    .getPreparedUploadJobs(
+                        GetPreparedUploadJobsQuery.of(CUTOFF, 1, UploadJobCursor.of(invalid, UUID.randomUUID()))
+                    )
+            );
             assertFalse(called.get());
         }
         for (Instant valid : new Instant[]{Instant.parse("1000-01-01T00:00:00Z"),
                 Instant.parse("9999-12-31T23:59:59.999999Z")}) {
             called.set(false);
-            assertThrows(IllegalStateException.class,
-                    () -> adapter.getPreparedUploadJobs(GetPreparedUploadJobsQuery.of(
-                            CUTOFF, 1, UploadJobCursor.of(valid, UUID.randomUUID()))));
+            assertThrows(
+                IllegalStateException.class,
+                () -> adapter
+                    .getPreparedUploadJobs(
+                        GetPreparedUploadJobsQuery.of(CUTOFF, 1, UploadJobCursor.of(valid, UUID.randomUUID()))
+                    )
+            );
             assertTrue(called.get());
         }
     }
@@ -66,8 +78,10 @@ class UploadJobPersistenceAdapterTest {
         var called = new AtomicBoolean();
         var adapter = adapter(called);
         assertThrows(IllegalStateException.class, () -> adapter.getUploadJob(UUID.randomUUID()));
-        assertThrows(IllegalStateException.class,
-                () -> adapter.getPreparedUploadJobs(GetPreparedUploadJobsQuery.of(CUTOFF, 1, null)));
+        assertThrows(
+            IllegalStateException.class,
+            () -> adapter.getPreparedUploadJobs(GetPreparedUploadJobsQuery.of(CUTOFF, 1, null))
+        );
         assertTrue(called.get());
     }
 
@@ -86,11 +100,15 @@ class UploadJobPersistenceAdapterTest {
     }
 
     private UploadJobPersistenceAdapter adapter(AtomicBoolean called) {
-        var repository = (UploadJobJpaRepository) Proxy.newProxyInstance(getClass().getClassLoader(),
-                new Class<?>[]{UploadJobJpaRepository.class}, (proxy, method, args) -> {
+        var repository = (UploadJobJpaRepository) Proxy
+            .newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[]{UploadJobJpaRepository.class},
+                (proxy, method, args) -> {
                     called.set(true);
                     throw new IllegalStateException("repository unavailable");
-                });
+                }
+            );
         return new UploadJobPersistenceAdapter(repository, new UploadJobPersistenceMapper());
     }
 

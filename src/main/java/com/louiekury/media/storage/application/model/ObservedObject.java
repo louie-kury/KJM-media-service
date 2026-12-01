@@ -15,9 +15,20 @@ public class ObservedObject {
     private final String checksumSha256;
     private final String checksumType;
 
-    public static ObservedObject of(String key, long sizeBytes, String contentType,
-                                    String checksumSha256, String checksumType) {
-        return ObservedObject.builder().key(key).sizeBytes(sizeBytes).contentType(contentType)
-                .checksumSha256(checksumSha256).checksumType(checksumType).build();
+    public static ObservedObject of(
+        String key,
+        long sizeBytes,
+        String contentType,
+        String checksumSha256,
+        String checksumType
+    ) {
+        return ObservedObject
+            .builder()
+            .key(key)
+            .sizeBytes(sizeBytes)
+            .contentType(contentType)
+            .checksumSha256(checksumSha256)
+            .checksumType(checksumType)
+            .build();
     }
 }

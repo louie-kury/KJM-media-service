@@ -26,13 +26,11 @@ class CreateMediaValidationServiceTest {
         byte[] bytes = {1, 2, 3};
         var output = new ByteArrayOutputStream();
 
-        var result = validation.createMediaValidation(CreateMediaValidationCommand.of(
-            MediaUsage.POST_ATTACHMENT,
-            "sample.png",
-            "image/png",
-            new ByteArrayInputStream(bytes),
-            output
-        ));
+        var result = validation
+            .createMediaValidation(
+                CreateMediaValidationCommand
+                    .of(MediaUsage.POST_ATTACHMENT, "sample.png", "image/png", new ByteArrayInputStream(bytes), output)
+            );
 
         assertEquals(MediaType.PNG, result.getType());
         assertEquals(bytes.length, result.getSizeBytes());
@@ -45,24 +43,32 @@ class CreateMediaValidationServiceTest {
         CreateMediaValidationUseCase validation = withDetectedType(MediaType.PNG);
         byte[] bytes = new byte[PNG_LIMIT_BYTES + 1];
 
-        var result = validation.createMediaValidation(CreateMediaValidationCommand.of(
-            MediaUsage.POST_ATTACHMENT,
-            "sample.png",
-            "image/png",
-            new ByteArrayInputStream(bytes, 0, PNG_LIMIT_BYTES),
-            OutputStream.nullOutputStream()
-        ));
+        var result = validation
+            .createMediaValidation(
+                CreateMediaValidationCommand
+                    .of(
+                        MediaUsage.POST_ATTACHMENT,
+                        "sample.png",
+                        "image/png",
+                        new ByteArrayInputStream(bytes, 0, PNG_LIMIT_BYTES),
+                        OutputStream.nullOutputStream()
+                    )
+            );
         assertEquals(PNG_LIMIT_BYTES, result.getSizeBytes());
 
         var error = assertThrows(
             MediaValidationException.class,
-            () -> validation.createMediaValidation(CreateMediaValidationCommand.of(
-                MediaUsage.POST_ATTACHMENT,
-                "sample.png",
-                "image/png",
-                new ByteArrayInputStream(bytes),
-                OutputStream.nullOutputStream()
-            ))
+            () -> validation
+                .createMediaValidation(
+                    CreateMediaValidationCommand
+                        .of(
+                            MediaUsage.POST_ATTACHMENT,
+                            "sample.png",
+                            "image/png",
+                            new ByteArrayInputStream(bytes),
+                            OutputStream.nullOutputStream()
+                        )
+                )
         );
         assertEquals(ValidationFailure.FILE_TOO_LARGE, error.getReason());
     }
@@ -75,13 +81,17 @@ class CreateMediaValidationServiceTest {
 
         var error = assertThrows(
             MediaValidationException.class,
-            () -> validation.createMediaValidation(CreateMediaValidationCommand.of(
-                MediaUsage.POST_ATTACHMENT,
-                "sample.png",
-                "image/png",
-                new ByteArrayInputStream(new byte[] {1}),
-                output
-            ))
+            () -> validation
+                .createMediaValidation(
+                    CreateMediaValidationCommand
+                        .of(
+                            MediaUsage.POST_ATTACHMENT,
+                            "sample.png",
+                            "image/png",
+                            new ByteArrayInputStream(new byte[]{1}),
+                            output
+                        )
+                )
         );
 
         assertEquals(ValidationFailure.TYPE_MISMATCH, error.getReason());
@@ -89,18 +99,16 @@ class CreateMediaValidationServiceTest {
     }
 
     private static CreateMediaValidationUseCase withDetectedType(MediaType type) {
-        return new CreateMediaValidationService(
-            new GetMediaContentTypePort() {
-                @Override
-                public Optional<MediaType> getMediaContentType(byte[] prefix, int length) {
-                    return Optional.of(type);
-                }
-
-                @Override
-                public Mp4Scanner createMp4Scanner() {
-                    throw new AssertionError("이미지 검증에서는 MP4 스캐너를 사용하지 않습니다");
-                }
+        return new CreateMediaValidationService(new GetMediaContentTypePort() {
+            @Override
+            public Optional<MediaType> getMediaContentType(byte[] prefix, int length) {
+                return Optional.of(type);
             }
-        );
+
+            @Override
+            public Mp4Scanner createMp4Scanner() {
+                throw new AssertionError("이미지 검증에서는 MP4 스캐너를 사용하지 않습니다");
+            }
+        });
     }
 }

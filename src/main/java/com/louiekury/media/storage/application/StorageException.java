@@ -8,14 +8,17 @@ public class StorageException extends BusinessException {
     public StorageException(StorageFailure failure, String key) {
         this(failure, key, null);
     }
+
     public StorageException(StorageFailure failure, String key, Throwable cause) {
         super(failure.getErrorCode(), cause);
         this.failure = failure;
         this.key = key;
     }
+
     public StorageFailure getFailure() {
         return failure;
     }
+
     public String getKey() {
         return key;
     }

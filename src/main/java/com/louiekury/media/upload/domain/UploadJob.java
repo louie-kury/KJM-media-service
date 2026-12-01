@@ -16,13 +16,28 @@ public class UploadJob {
     private final String contentType;
     private final Long fileSizeBytes;
 
-    public UploadJob(UUID jobId, String objectKey, UUID uploaderId, MediaUsage usage,
-            Instant createdAt, Instant updatedAt) {
+    public UploadJob(
+        UUID jobId,
+        String objectKey,
+        UUID uploaderId,
+        MediaUsage usage,
+        Instant createdAt,
+        Instant updatedAt
+    ) {
         this(jobId, objectKey, uploaderId, usage, createdAt, updatedAt, null, null, null);
     }
 
-    public UploadJob(UUID jobId, String objectKey, UUID uploaderId, MediaUsage usage,
-            Instant createdAt, Instant updatedAt, String fileName, String contentType, Long fileSizeBytes) {
+    public UploadJob(
+        UUID jobId,
+        String objectKey,
+        UUID uploaderId,
+        MediaUsage usage,
+        Instant createdAt,
+        Instant updatedAt,
+        String fileName,
+        String contentType,
+        Long fileSizeBytes
+    ) {
         this.jobId = jobId;
         this.uploaderId = uploaderId;
         this.usage = usage;
@@ -83,14 +98,14 @@ public class UploadJob {
             return false;
         }
         return jobId.equals(job.jobId) && objectKey.equals(job.objectKey) && uploaderId.equals(job.uploaderId)
-                && usage == job.usage && createdAt.equals(job.createdAt) && updatedAt.equals(job.updatedAt)
-                && Objects.equals(fileName, job.fileName) && Objects.equals(contentType, job.contentType)
-                && Objects.equals(fileSizeBytes, job.fileSizeBytes);
+            && usage == job.usage && createdAt.equals(job.createdAt) && updatedAt.equals(job.updatedAt)
+            && Objects.equals(fileName, job.fileName) && Objects.equals(contentType, job.contentType)
+            && Objects.equals(fileSizeBytes, job.fileSizeBytes);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(jobId, objectKey, uploaderId, usage, createdAt, updatedAt,
-                fileName, contentType, fileSizeBytes);
+        return Objects
+            .hash(jobId, objectKey, uploaderId, usage, createdAt, updatedAt, fileName, contentType, fileSizeBytes);
     }
 }
