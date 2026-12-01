@@ -9,10 +9,12 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.Base64;
 import java.util.UUID;
 
 public class UploadJobPersistenceMapper {
     public UploadJobJpaEntity toEntity(UploadJob job) {
+        String checksum = job.getChecksumSha256();
         return new UploadJobJpaEntity(
             toBytes(job.getJobId()),
             job.getObjectKey().getBytes(StandardCharsets.UTF_8),
@@ -23,14 +25,16 @@ public class UploadJobPersistenceMapper {
             LocalDateTime.ofInstant(job.getUpdatedAt(), ZoneOffset.UTC),
             job.getFileName(),
             job.getContentType(),
-            job.getFileSizeBytes()
+            job.getFileSizeBytes(),
+            checksum == null ? null : Base64.getDecoder().decode(checksum)
         );
     }
 
     public UploadJob toDomain(UploadJobJpaEntity entity) {
-        if (!"PREPARED".equals(entity.getStatus())) {
+        if (!UploadJob.PREPARED.equals(entity.getStatus()) && !UploadJob.COMPLETED.equals(entity.getStatus())) {
             throw new IllegalStateException("Unexpected upload job status");
         }
+        byte[] checksum = entity.getChecksumSha256();
         UploadJob job = new UploadJob(
             toUuid(entity.getId()),
             decodeObjectKey(entity.getObjectKey()),
@@ -40,7 +44,9 @@ public class UploadJobPersistenceMapper {
             entity.getUpdatedAt().toInstant(ZoneOffset.UTC),
             entity.getFileName(),
             entity.getContentType(),
-            entity.getFileSizeBytes()
+            entity.getFileSizeBytes(),
+            checksum == null ? null : Base64.getEncoder().encodeToString(checksum),
+            entity.getStatus()
         );
         try {
             UploadJobValidator.validate(job);

@@ -3,9 +3,11 @@ package com.louiekury.media.upload.adapter.out.persistence;
 import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.upload.application.model.GetPreparedUploadJobsQuery;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
+import com.louiekury.media.upload.application.port.out.CompleteUploadJobPort;
 import com.louiekury.media.upload.application.port.out.CreateUploadJobPort;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.domain.UploadJob;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -16,10 +18,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @RequiredArgsConstructor
-public class UploadJobPersistenceAdapter implements CreateUploadJobPort, GetUploadJobPort {
+public class UploadJobPersistenceAdapter implements CreateUploadJobPort, GetUploadJobPort, CompleteUploadJobPort {
     @NonNull
     private final UploadJobJpaRepository repository;
     @NonNull
@@ -38,7 +41,19 @@ public class UploadJobPersistenceAdapter implements CreateUploadJobPort, GetUplo
     }
 
     @Override
-    @Transactional(readOnly = true)
+    public boolean completeUploadJob(UploadJob job, Instant completedAt) {
+        UploadJobJpaEntity expected = mapper.toEntity(Objects.requireNonNull(job));
+        LocalDateTime completionTime = LocalDateTime.ofInstant(completedAt, ZoneOffset.UTC);
+        var updateFailure = new AtomicReference<BusinessException>();
+        try {
+            return repository.complete(expected, completionTime, updateFailure::set) == 1;
+        } catch (RuntimeException error) {
+            throw UploadJobWriteFailure.atTransactionBoundary(error, updateFailure.get());
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
     public Optional<UploadJob> getUploadJob(UUID jobId) {
         return repository.findById(mapper.toBytes(Objects.requireNonNull(jobId))).map(mapper::toDomain);
     }

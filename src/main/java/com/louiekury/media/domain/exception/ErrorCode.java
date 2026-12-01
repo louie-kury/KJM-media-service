@@ -20,6 +20,7 @@ public enum ErrorCode {
     UPLOAD_OBJECT_KEY_CONFLICT("Upload job object key already exists"),
     UPLOAD_JOB_WRITE_FAILED("Could not save the upload job"),
     UPLOAD_JOB_COMMIT_OUTCOME_UNKNOWN("Upload job commit outcome is unknown"),
+    UPLOAD_JOB_COMPLETION_CONFLICT("Upload job preparation changed before completion"),
     TEMPORARY_FILE_ERROR("Temporary file operation failed"),
     OBJECT_NOT_FOUND("Object not found"),
     STORAGE_READ_ERROR("Could not read the object"),

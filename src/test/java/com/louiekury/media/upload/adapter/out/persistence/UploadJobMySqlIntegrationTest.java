@@ -3,26 +3,36 @@ package com.louiekury.media.upload.adapter.out.persistence;
 import com.louiekury.media.MediaApplication;
 import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
+import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.shared.MediaUsage;
+import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.adapter.out.file.LocalTemporaryMediaFileAdapter;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
+import com.louiekury.media.storage.application.model.ObservedObject;
 import com.louiekury.media.upload.application.PreparedUploadException;
+import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJobUseCase;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadCommand;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
+import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadUseCase;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobCommand;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
 import com.louiekury.media.upload.application.model.GetPreparedUploadJobsQuery;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
+import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobService;
+import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import jakarta.persistence.EntityManagerFactory;
 import java.io.ByteArrayInputStream;
 import java.io.PrintWriter;
+import java.net.URI;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -30,8 +40,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -41,13 +54,19 @@ import java.util.logging.Logger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -56,9 +75,67 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Run explicitly against an isolated, empty test database; never against application data. */
 class UploadJobMySqlIntegrationTest {
+    private static final String COMPLETION_MIGRATION = "V4__complete_upload_job.sql";
+    private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 1, 2};
+
+    @Test
+    @DisplayName("대소문자를 구분하지 않는 MySQL에서도 대문자 작업 상태만 저장한다")
+    void acceptsOnlyCanonicalStatusValues() throws Exception {
+        String url = required("MEDIA_TEST_JDBC_URL");
+        String user = required("MEDIA_TEST_DB_USER");
+        String password = required("MEDIA_TEST_DB_PASSWORD");
+        var server = new TestDataSource(url, user, password, null);
+        String schema = "media_test_" + UUID.randomUUID().toString().replace("-", "");
+        try (var connection = server.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("CREATE DATABASE `" + schema + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
+        }
+        try {
+            var isolated = new TestDataSource(url, user, password, schema);
+            applyMigrations(
+                isolated,
+                "V1__create_upload_job.sql",
+                "V2__add_upload_job_metadata.sql",
+                "V3__index_upload_job_candidates.sql",
+                COMPLETION_MIGRATION
+            );
+            try (var connection = isolated.getConnection()) {
+                assertEquals(1, insertUploadJobWithStatus(connection, "PREPARED"));
+                assertEquals(1, insertUploadJobWithStatus(connection, "COMPLETED"));
+                assertAll(
+                    () -> assertStatusRejected(connection, "prepared"),
+                    () -> assertStatusRejected(connection, "completed")
+                );
+            }
+        } finally {
+            try (var connection = server.getConnection(); var statement = connection.createStatement()) {
+                statement.execute("DROP DATABASE `" + schema + "`");
+            }
+        }
+    }
+
+    private static void assertStatusRejected(Connection connection, String status) {
+        var error = assertThrows(SQLException.class, () -> insertUploadJobWithStatus(connection, status), status);
+        assertEquals(3819, error.getErrorCode());
+        assertTrue(error.getMessage().contains("chk_upload_job_status"));
+    }
+
+    private static int insertUploadJobWithStatus(Connection connection, String status) throws SQLException {
+        try (var statement = connection.prepareStatement("""
+                INSERT INTO upload_job (job_uuid, object_key, uploader_uuid, media_usage, status,
+                                        created_at, updated_at, file_name, content_type, file_size, checksum_sha256)
+                VALUES (UUID_TO_BIN(UUID()), ?, UUID_TO_BIN(UUID()), 'PET_PROFILE', ?,
+                        UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 'test.png', 'image/png', 11, UNHEX(REPEAT('00', 32)))
+                """)) {
+            statement.setString(1, status);
+            statement.setString(2, status);
+            return statement.executeUpdate();
+        }
+    }
+
     @Test
     @DisplayName("기존 행을 마이그레이션하면 메타데이터와 조회 순서를 보존하고 동시 생성 시 중복을 거부한다")
     void migrationPersistenceUniquenessAndConcurrency() throws Exception {
@@ -112,6 +189,15 @@ class UploadJobMySqlIntegrationTest {
                 assertNotNull(migration);
                 statement.execute(new String(migration.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
             }
+            applyMigrations(isolated, COMPLETION_MIGRATION);
+            try (var connection = isolated.getConnection(); var statement = connection.createStatement()) {
+                var invalid = assertThrows(
+                    SQLException.class,
+                    () -> statement
+                        .executeUpdate("UPDATE upload_job SET status = 'COMPLETED' WHERE object_key = 'legacy-key'")
+                );
+                assertEquals(3819, invalid.getErrorCode(), "완료 행에 증거가 필요합니다");
+            }
             String databaseUrl = withDatabase(url, schema);
             var writeProbe = new UploadJobMySqlWriteProbe(isolated);
             try (ConfigurableApplicationContext context = new SpringApplicationBuilder(MediaApplication.class)
@@ -145,6 +231,7 @@ class UploadJobMySqlIntegrationTest {
                 assertNull(legacy.getFileName());
                 assertNull(legacy.getContentType());
                 assertNull(legacy.getFileSizeBytes());
+                assertNull(legacy.getChecksumSha256());
                 assertEquals(
                     List.of(legacy),
                     repository
@@ -155,6 +242,7 @@ class UploadJobMySqlIntegrationTest {
                         )
                 );
                 verifyPreparedUpload(context, isolated, writeProbe);
+                verifyCompletionRecovery(context, isolated, writeProbe, repository);
                 var time = Instant.parse("2026-11-29T12:00:00.123456Z");
                 var job = new UploadJob(
                     UUID.randomUUID(),
@@ -275,7 +363,8 @@ class UploadJobMySqlIntegrationTest {
                     .of(
                         "V1__create_upload_job.sql",
                         "V2__add_upload_job_metadata.sql",
-                        "V3__index_upload_job_candidates.sql"
+                        "V3__index_upload_job_candidates.sql",
+                        COMPLETION_MIGRATION
                     )) {
                     try (var in = getClass().getResourceAsStream("/db/migration/" + migration)) {
                         assertNotNull(in);
@@ -350,6 +439,132 @@ class UploadJobMySqlIntegrationTest {
             assertTrue(rows.next());
             return rows.getString(1);
         }
+    }
+
+    @Test
+    @DisplayName("Spring 내부 업로드에 격리 MySQL과 외부 루프백 S3Mock을 연결해 완료와 복구를 확인한다")
+    void completesAndRecoversWithMySqlAndS3Mock(@TempDir Path directory) throws Exception {
+        String address = System.getenv("MEDIA_TEST_S3_ENDPOINT");
+        assumeTrue(address != null && !address.isBlank(), "MEDIA_TEST_S3_ENDPOINT가 지정된 경우에 실행합니다");
+        URI endpoint = URI.create(address);
+        assertTrue(
+            "http".equals(endpoint.getScheme()) && "127.0.0.1".equals(endpoint.getHost()) && endpoint.getPort() > 0
+                && endpoint.getUserInfo() == null && endpoint.getRawQuery() == null && endpoint.getRawFragment() == null
+                && endpoint.getRawPath().isEmpty(),
+            "루프백 S3Mock 주소를 사용합니다"
+        );
+
+        String url = required("MEDIA_TEST_JDBC_URL");
+        String user = required("MEDIA_TEST_DB_USER");
+        String password = required("MEDIA_TEST_DB_PASSWORD");
+        var server = new TestDataSource(url, user, password, null);
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String schema = "media_test_" + suffix;
+        String bucket = "media-combined-" + suffix;
+        var builder = S3Client
+            .builder()
+            .endpointOverride(endpoint)
+            .region(Region.US_EAST_1)
+            .forcePathStyle(true)
+            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")));
+        try (var client = builder.build(); var storage = new S3MediaObjectStorageAdapter(builder, bucket)) {
+            client.createBucket(req -> req.bucket(bucket));
+            try {
+                try (var connection = server.getConnection(); var sql = connection.createStatement()) {
+                    sql.execute("CREATE DATABASE `" + schema + "`");
+                }
+                try {
+                    applyMigrations(
+                        new TestDataSource(url, user, password, schema),
+                        "V1__create_upload_job.sql",
+                        "V2__add_upload_job_metadata.sql",
+                        "V3__index_upload_job_candidates.sql",
+                        COMPLETION_MIGRATION
+                    );
+                    try (var context = new SpringApplicationBuilder(MediaApplication.class)
+                        .initializers(
+                            ctx -> ctx
+                                .addBeanFactoryPostProcessor(
+                                    beans -> beans.registerSingleton("s3MediaObjectStorage", storage)
+                                )
+                        )
+                        .web(WebApplicationType.NONE)
+                        .run(
+                            "--spring.datasource.url=" + withDatabase(url, schema),
+                            "--spring.datasource.username=" + user,
+                            "--spring.datasource.password=" + password,
+                            "--spring.jpa.hibernate.ddl-auto=none",
+                            "--media.s3.bucket=" + bucket,
+                            "--media.s3.region=us-east-1"
+                        )) {
+                        verifyCombinedUpload(context, storage, client, bucket, directory);
+                    }
+                } finally {
+                    try (var connection = server.getConnection(); var sql = connection.createStatement()) {
+                        sql.execute("DROP DATABASE `" + schema + "`");
+                    }
+                }
+            } finally {
+                for (var object : client.listObjectsV2(req -> req.bucket(bucket)).contents()) {
+                    client.deleteObject(req -> req.bucket(bucket).key(object.key()));
+                }
+                client.deleteBucket(req -> req.bucket(bucket));
+            }
+        }
+    }
+
+    private static void verifyCombinedUpload(
+        ConfigurableApplicationContext context,
+        S3MediaObjectStorageAdapter storage,
+        S3Client client,
+        String bucket,
+        Path directory
+    ) throws Exception {
+        assertTrue(context.getBean(S3MediaObjectStorageAdapter.class) == storage);
+        String checksum = sha256(PNG);
+        var jobs = new JpaUploadJobAccess(context);
+        var upload = context.getBean(CreatePreparedUploadUseCase.class);
+        var created = upload
+            .createPreparedUpload(
+                CreatePreparedUploadCommand
+                    .of(
+                        UUID.randomUUID(),
+                        MediaUsage.PET_PROFILE,
+                        "combined.png",
+                        "image/png",
+                        new ByteArrayInputStream(PNG)
+                    )
+            );
+        var completed = jobs.findById(created.getJobId()).orElseThrow();
+        assertEquals("COMPLETED", completed.getStatus());
+        assertEquals(created.getCompletedAt(), completed.getUpdatedAt());
+        assertEquals(created.getStorageResult().getKey(), completed.getObjectKey());
+        assertEquals(checksum, completed.getChecksumSha256());
+        assertEquals((long) PNG.length, completed.getFileSizeBytes());
+        assertEquals("image/png", completed.getContentType());
+        var stored = client.getObjectAsBytes(req -> req.bucket(bucket).key(completed.getObjectKey()));
+        assertArrayEquals(PNG, stored.asByteArray());
+        assertEquals("image/png", stored.response().contentType());
+
+        UploadJob pending = recoveryCandidate("delayed-combined.png", checksum);
+        jobs.create(pending);
+        var recover = context.getBean(RecoverUploadJobUseCase.class);
+        assertEquals("OBJECT_ABSENT", recover.recoverUploadJob(pending.getJobId()).getStatus().name());
+        Path file = Files.write(directory.resolve("delayed.png"), PNG);
+        storage.createMediaObject(pending.getObjectKey(), file, MediaType.PNG, PNG.length, checksum);
+        var observed = storage.getMediaObjectMetadata(pending.getObjectKey()).orElseThrow();
+        assertEquals(PNG.length, observed.getSizeBytes());
+        assertEquals("image/png", observed.getContentType());
+        var recovered = recover.recoverUploadJob(pending.getJobId());
+        if (observed.getChecksumSha256() != null && "FULL_OBJECT".equals(observed.getChecksumType())) {
+            assertEquals(checksum, observed.getChecksumSha256());
+            assertEquals("COMPLETED", recovered.getStatus().name());
+            assertEquals(recovered.getCompletedAt(), jobs.findById(pending.getJobId()).orElseThrow().getUpdatedAt());
+        } else {
+            assertEquals("MISSING_OBJECT_METADATA", recovered.getStatus().name());
+            assertEquals("PREPARED", jobs.findById(pending.getJobId()).orElseThrow().getStatus());
+        }
+        System.out.println("Combined MySQL/S3Mock checksum evidence: " + recovered.getStatus());
     }
 
     private static void assertConflictWhenRollbackAlsoFails(
@@ -526,8 +741,9 @@ class UploadJobMySqlIntegrationTest {
         ConfigurableApplicationContext context,
         DataSource isolated,
         UploadJobMySqlWriteProbe probe
-    ) throws SQLException {
-        byte[] png = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 1, 2};
+    ) throws Exception {
+        byte[] png = PNG;
+        String expectedChecksum = sha256(png);
         UUID uploader = UUID.randomUUID();
         var requests = new AtomicInteger();
         var putKey = new AtomicReference<String>();
@@ -537,9 +753,10 @@ class UploadJobMySqlIntegrationTest {
         var service = new CreatePreparedUploadService(
             new CreateMediaStorageService(
                 new CreateMediaValidationService(new MediaContentSignatureAdapter()),
-                (key, path, type, size) -> {
+                (key, path, type, size, checksum) -> {
                     requests.incrementAndGet();
-                    observedId.set(assertPreparedRowCommitted(isolated, key, png.length));
+                    assertEquals(expectedChecksum, checksum);
+                    observedId.set(assertPreparedRowCommitted(isolated, key, png.length, checksum));
                     putKey.set(key);
                     assertEquals("image/png", type.getMimeType());
                     assertEquals(png.length, size);
@@ -554,6 +771,7 @@ class UploadJobMySqlIntegrationTest {
                 temporary
             ),
             context.getBean(CreateUploadJobUseCase.class),
+            context.getBean(CompleteUploadJobUseCase.class),
             "",
             java.time.Clock.systemUTC()
         );
@@ -568,7 +786,9 @@ class UploadJobMySqlIntegrationTest {
         assertEquals(putKey.get(), job.getObjectKey());
         assertEquals(uploader, job.getUploaderId());
         assertEquals(MediaUsage.PET_PROFILE, job.getUsage());
-        assertEquals("PREPARED", job.getStatus());
+        assertEquals("COMPLETED", job.getStatus());
+        assertEquals(result.getCompletedAt(), job.getUpdatedAt());
+        assertEquals(expectedChecksum, job.getChecksumSha256());
         assertEquals("사진.png", job.getFileName());
         assertEquals("image/png", job.getContentType());
         assertEquals((long) png.length, job.getFileSizeBytes());
@@ -607,12 +827,12 @@ class UploadJobMySqlIntegrationTest {
         assertEquals(1, requests.get(), "lost commit reply must not PUT");
     }
 
-    private static UUID assertPreparedRowCommitted(DataSource isolated, String key, long sizeBytes) {
+    private static UUID assertPreparedRowCommitted(DataSource isolated, String key, long sizeBytes, String checksum) {
         try (Connection connection = isolated.getConnection()) {
             connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             try (PreparedStatement query = connection
                 .prepareStatement(
-                    "SELECT BIN_TO_UUID(job_uuid), file_name, content_type, file_size FROM upload_job "
+                    "SELECT BIN_TO_UUID(job_uuid), file_name, content_type, file_size, checksum_sha256 FROM upload_job "
                         + "WHERE object_key = ? AND status = 'PREPARED'"
                 )) {
                 query.setBytes(1, key.getBytes(StandardCharsets.UTF_8));
@@ -622,12 +842,152 @@ class UploadJobMySqlIntegrationTest {
                     assertEquals("사진.png", rows.getString(2));
                     assertEquals("image/png", rows.getString(3));
                     assertEquals(sizeBytes, rows.getLong(4));
+                    assertArrayEquals(Base64.getDecoder().decode(checksum), rows.getBytes(5));
                     assertFalse(rows.next());
                     return jobId;
                 }
             }
         } catch (SQLException error) {
             throw new AssertionError("PUT 직전 준비 기록 조회 실패", error);
+        }
+    }
+
+    private void applyMigrations(DataSource dataSource, String... files) throws Exception {
+        try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            for (String file : files) {
+                try (var in = getClass().getResourceAsStream("/db/migration/" + file)) {
+                    assertNotNull(in);
+                    statement.execute(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                }
+            }
+        }
+    }
+
+    private static String sha256(byte[] bytes) throws Exception {
+        return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
+    private static void verifyCompletionRecovery(
+        ConfigurableApplicationContext context,
+        DataSource isolated,
+        UploadJobMySqlWriteProbe probe,
+        JpaUploadJobAccess repository
+    ) throws Exception {
+        String checksum = sha256(PNG);
+        var get = context.getBean(GetUploadJobPort.class);
+        var complete = context.getBean(CompleteUploadJobUseCase.class);
+
+        UploadJob rolledBack = recoveryCandidate("completion-rollback.png", checksum);
+        repository.create(rolledBack);
+        try (var connection = isolated.getConnection(); var sql = connection.createStatement()) {
+            sql
+                .execute(
+                    "ALTER TABLE upload_job ADD CONSTRAINT chk_test_complete CHECK ("
+                        + "status = 'PREPARED' OR file_name <> 'completion-rollback.png')"
+                );
+        }
+        var retry = new RecoverUploadJobService(get, key -> Optional.of(fullEvidence(rolledBack, key)), complete);
+        var rejected = retry.recoverUploadJob(rolledBack.getJobId());
+        assertEquals("COMPLETION_FAILED", rejected.getStatus().name());
+        assertEquals(3819, sqlCause(rejected.getFailure()).getErrorCode());
+        assertEquals("PREPARED", repository.findById(rolledBack.getJobId()).orElseThrow().getStatus());
+        try (var connection = isolated.getConnection(); var sql = connection.createStatement()) {
+            sql.execute("ALTER TABLE upload_job DROP CHECK chk_test_complete");
+        }
+        var recovered = retry.recoverUploadJob(rolledBack.getJobId());
+        assertEquals("COMPLETED", recovered.getStatus().name());
+        assertEquals(
+            recovered.getCompletedAt(),
+            repository.findById(rolledBack.getJobId()).orElseThrow().getUpdatedAt()
+        );
+
+        UploadJob lostReply = recoveryCandidate("completion-unknown.png", checksum);
+        repository.create(lostReply);
+        probe.loseCompletionCommitReply.set(true);
+        Instant storedAt;
+        try {
+            storedAt = complete.completeUploadJob(lostReply).orElseThrow();
+            assertFalse(probe.loseCompletionCommitReply.get(), "실제 UPDATE의 JDBC 커밋 응답을 유실시킵니다");
+        } finally {
+            probe.loseCompletionCommitReply.set(false);
+        }
+        var withoutObservation = new RecoverUploadJobService(get, key -> {
+            throw new AssertionError("완료가 커밋된 작업은 이미 기록된 시각을 반환합니다");
+        }, complete);
+        var alreadyCompleted = withoutObservation.recoverUploadJob(lostReply.getJobId());
+        assertEquals("COMPLETED", alreadyCompleted.getStatus().name());
+        assertEquals(storedAt, alreadyCompleted.getCompletedAt());
+        assertEquals(storedAt, repository.findById(lostReply.getJobId()).orElseThrow().getUpdatedAt());
+        assertEquals(0, storedAt.getNano() % 1000);
+
+        UploadJob racing = recoveryCandidate("completion-race.png", checksum);
+        repository.create(racing);
+        var updateBeforeCommit = new CountDownLatch(1);
+        var allowCommit = new CountDownLatch(1);
+        var observed = new CountDownLatch(1);
+        probe.beforeCompletionCommit = () -> {
+            updateBeforeCommit.countDown();
+            await(allowCommit);
+        };
+        var recovering = new RecoverUploadJobService(get, key -> {
+            observed.countDown();
+            return Optional.of(fullEvidence(racing, key));
+        }, complete);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var normal = executor.submit(() -> complete.completeUploadJob(racing).orElseThrow());
+            await(updateBeforeCommit);
+            assertFalse(normal.isDone());
+            assertEquals("PREPARED", repository.findById(racing.getJobId()).orElseThrow().getStatus());
+            var recovery = executor.submit(() -> recovering.recoverUploadJob(racing.getJobId()));
+            await(observed);
+            assertFalse(recovery.isDone());
+            allowCommit.countDown();
+            Instant winner = normal.get(15, TimeUnit.SECONDS);
+            var secondResult = recovery.get(15, TimeUnit.SECONDS);
+            assertEquals("COMPLETED", secondResult.getStatus().name());
+            assertEquals(winner, secondResult.getCompletedAt());
+            assertEquals(winner, repository.findById(racing.getJobId()).orElseThrow().getUpdatedAt());
+            assertFalse(
+                repository
+                    .findPreparedBefore(winner, 100, null)
+                    .stream()
+                    .anyMatch(job -> racing.getJobId().equals(job.getJobId()))
+            );
+        } finally {
+            allowCommit.countDown();
+            probe.beforeCompletionCommit = null;
+            executor.shutdownNow();
+        }
+    }
+
+    private static UploadJob recoveryCandidate(String name, String checksum) {
+        Instant preparedAt = Instant.parse("2026-12-01T08:00:00.123456Z");
+        return new UploadJob(
+            UUID.randomUUID(),
+            name,
+            UUID.randomUUID(),
+            MediaUsage.PET_PROFILE,
+            preparedAt,
+            preparedAt,
+            name,
+            "image/png",
+            (long) PNG.length,
+            checksum
+        );
+    }
+
+    private static ObservedObject fullEvidence(UploadJob job, String key) {
+        assertEquals(job.getObjectKey(), key);
+        return ObservedObject.of(key, PNG.length, "image/png", job.getChecksumSha256(), "FULL_OBJECT");
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(15, TimeUnit.SECONDS), "실제 MySQL 커밋 동기화가 완료되지 않았습니다");
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(error);
         }
     }
 
@@ -749,7 +1109,8 @@ class UploadJobMySqlIntegrationTest {
                             job.getUpdatedAt(),
                             job.getFileName(),
                             job.getContentType(),
-                            job.getFileSizeBytes()
+                            job.getFileSizeBytes(),
+                            job.getChecksumSha256()
                         )
                 );
         }

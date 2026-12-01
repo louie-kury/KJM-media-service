@@ -15,6 +15,10 @@ import com.louiekury.media.validation.application.createmediavalidation.CreateMe
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Path;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Base64;
 import java.util.Objects;
 import java.util.function.Consumer;
 import lombok.NonNull;
@@ -44,7 +48,7 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
     @Override
     public CreateMediaStorageResult createMediaStorage(
         CreateMediaStorageCommand command,
-        Consumer<CreateMediaValidationResult> beforePut
+        Consumer<CreateMediaStorageResult> beforePut
     ) {
         Objects.requireNonNull(beforePut);
         if (command == null) {
@@ -54,6 +58,7 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
         if (key == null || key.isBlank()) {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "key is required");
         }
+        MessageDigest digest = sha256();
         Path file;
         try {
             file = createTemporaryFile.createTemporaryMediaFile();
@@ -64,7 +69,10 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
         RuntimeException failure = null;
         try {
             CreateMediaValidationResult validated;
-            try (OutputStream output = getTemporaryFileOutput.getTemporaryMediaFileOutput(file)) {
+            try (OutputStream output = new DigestOutputStream(
+                getTemporaryFileOutput.getTemporaryMediaFileOutput(file),
+                digest
+            )) {
                 validated = validator
                     .createMediaValidation(
                         CreateMediaValidationCommand
@@ -79,9 +87,11 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
             } catch (IOException error) {
                 throw new StorageException(StorageFailure.TEMPORARY_FILE_ERROR, key, error);
             }
-            beforePut.accept(validated);
-            storage.createMediaObject(key, file, validated.getType(), validated.getSizeBytes());
-            result = CreateMediaStorageResult.of(key, validated.getType(), validated.getSizeBytes());
+            String checksum = Base64.getEncoder().encodeToString(digest.digest());
+            var prepared = CreateMediaStorageResult.of(key, validated.getType(), validated.getSizeBytes(), checksum);
+            beforePut.accept(prepared);
+            storage.createMediaObject(key, file, prepared.getType(), prepared.getSizeBytes(), checksum);
+            result = prepared;
         } catch (RuntimeException error) {
             failure = error;
         }
@@ -98,5 +108,13 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
             throw failure;
         }
         return result;
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException("Missing required SHA-256 algorithm", error);
+        }
     }
 }

@@ -2,10 +2,12 @@ package com.louiekury.media;
 
 import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
+import com.louiekury.media.storage.application.getmediaobjectmetadata.GetMediaObjectMetadataUseCase;
 import com.louiekury.media.storage.application.port.out.CreateMediaObjectPort;
 import com.louiekury.media.storage.application.port.out.GetMediaObjectPort;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
+import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.DisplayName;
@@ -40,6 +42,8 @@ class MediaApplicationContextIntegrationTest {
             assertNotNull(context.getBean(CreateMediaStorageService.class));
             assertNotNull(context.getBean(CreateMediaValidationService.class));
             assertNotNull(context.getBean(GetUploadJobPort.class));
+            assertNotNull(context.getBean(RecoverUploadJobUseCase.class));
+            assertNotNull(context.getBean(GetMediaObjectMetadataUseCase.class));
             S3MediaObjectStorageAdapter storage = context.getBean(S3MediaObjectStorageAdapter.class);
             assertSame(storage, context.getBean(GetMediaObjectPort.class));
             assertSame(storage, context.getBean(CreateMediaObjectPort.class));

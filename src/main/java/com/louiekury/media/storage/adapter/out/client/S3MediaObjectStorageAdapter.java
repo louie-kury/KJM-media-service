@@ -177,7 +177,7 @@ public class S3MediaObjectStorageAdapter
     }
 
     @Override
-    public void createMediaObject(String key, Path file, MediaType type, long sizeBytes) {
+    public void createMediaObject(String key, Path file, MediaType type, long sizeBytes, String checksumSha256) {
         PutObjectRequest request = PutObjectRequest
             .builder()
             .bucket(bucket)
@@ -185,6 +185,7 @@ public class S3MediaObjectStorageAdapter
             .ifNoneMatch("*")
             .contentType(type.getMimeType())
             .contentLength(sizeBytes)
+            .checksumSHA256(checksumSha256)
             .build();
         try {
             client.putObject(request, RequestBody.fromFile(file));

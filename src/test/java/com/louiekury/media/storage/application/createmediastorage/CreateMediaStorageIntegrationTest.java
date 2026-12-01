@@ -47,7 +47,7 @@ class CreateMediaStorageIntegrationTest {
         var temp = new TemporaryFiles();
         var service = new CreateMediaStorageService(
             validator(),
-            (k, p, t, n) -> fail("unexpected PUT"),
+            (k, p, t, n, checksum) -> fail("unexpected PUT"),
             temp,
             temp,
             temp
@@ -67,7 +67,7 @@ class CreateMediaStorageIntegrationTest {
     @DisplayName("검증된 파일만 저장하고 임시 파일을 삭제한다")
     void storesOnlyAfterValidationAndCleansTemporaryFile() {
         var temp = new TemporaryFiles();
-        var service = new CreateMediaStorageService(validator(), (key, path, type, size) -> {
+        var service = new CreateMediaStorageService(validator(), (key, path, type, size, checksum) -> {
             assertTrue(temp.outputClosed);
             assertEquals("fresh-key", key);
             assertEquals(MediaType.PNG, type);
@@ -99,7 +99,7 @@ class CreateMediaStorageIntegrationTest {
             var calls = new AtomicInteger();
             var service = new CreateMediaStorageService(
                 validator(),
-                (k, p, t, s) -> calls.incrementAndGet(),
+                (k, p, t, s, checksum) -> calls.incrementAndGet(),
                 temp,
                 temp,
                 temp
@@ -123,7 +123,7 @@ class CreateMediaStorageIntegrationTest {
         var temp = new TemporaryFiles();
         var service = new CreateMediaStorageService(
             validator(),
-            (k, p, t, s) -> fail("unexpected PUT"),
+            (k, p, t, s, checksum) -> fail("unexpected PUT"),
             temp,
             temp,
             temp
@@ -158,7 +158,7 @@ class CreateMediaStorageIntegrationTest {
                 StorageFailure.STORAGE_OUTCOME_UNKNOWN}) {
             var temp = new TemporaryFiles();
             var calls = new AtomicInteger();
-            var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> {
+            var service = new CreateMediaStorageService(validator(), (k, p, t, s, checksum) -> {
                 calls.incrementAndGet();
                 throw new StorageException(failure, k);
             }, temp, temp, temp);
@@ -182,7 +182,7 @@ class CreateMediaStorageIntegrationTest {
     void reportsStoredResultWhenCleanupFails() {
         var temp = new TemporaryFiles();
         temp.failDelete = true;
-        var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> {
+        var service = new CreateMediaStorageService(validator(), (k, p, t, s, checksum) -> {
         }, temp, temp, temp);
         var error = assertThrows(
             StoredCleanupException.class,
@@ -202,7 +202,7 @@ class CreateMediaStorageIntegrationTest {
         temp.failDelete = true;
         var service = new CreateMediaStorageService(
             validator(),
-            (k, p, t, s) -> fail("unexpected PUT"),
+            (k, p, t, s, checksum) -> fail("unexpected PUT"),
             temp,
             temp,
             temp
@@ -225,7 +225,7 @@ class CreateMediaStorageIntegrationTest {
         temp.failClose = true;
         var service = new CreateMediaStorageService(
             validator(),
-            (k, p, t, s) -> fail("unexpected PUT"),
+            (k, p, t, s, checksum) -> fail("unexpected PUT"),
             temp,
             temp,
             temp
@@ -250,7 +250,7 @@ class CreateMediaStorageIntegrationTest {
             temp.failPhase = phase;
             var service = new CreateMediaStorageService(
                 validator(),
-                (k, p, t, s) -> fail("unexpected PUT"),
+                (k, p, t, s, checksum) -> fail("unexpected PUT"),
                 temp,
                 temp,
                 temp
@@ -280,7 +280,7 @@ class CreateMediaStorageIntegrationTest {
         for (int extra : new int[]{0, 1}) {
             var temp = new TemporaryFiles();
             var calls = new AtomicInteger();
-            var service = new CreateMediaStorageService(validator(), (k, p, t, s) -> {
+            var service = new CreateMediaStorageService(validator(), (k, p, t, s, checksum) -> {
                 calls.incrementAndGet();
                 assertEquals(10_000_000, s);
             }, temp, temp, temp);
