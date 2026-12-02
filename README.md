@@ -56,13 +56,15 @@ Gateway가 전달한 `X-Account-Id`와 `X-Internal-Token`은 각각 하나여야
 
 `SPRING_PROFILES_ACTIVE=dev`로 실행하면 미디어 서버의 `/swagger-ui/index.html`과 `/v3/api-docs`를 열 수 있습니다. `MEDIA_GATEWAY_BASE_URL`에는 Gateway 주소를 지정합니다. 기본값은 `http://localhost:8080`이며 OpenAPI가 `/media-service` 접두사를 붙입니다. 미디어에 직접 연 UI에서 Gateway로 요청하려면 개발 환경의 교차 출처 허용 설정이 필요합니다. Gateway에서 Swagger UI를 집약하면 같은 출처로 요청할 수 있습니다.
 
-현재 Gateway `main`은 외부 토큰을 공유 HMAC 키로 검증하지만 Auth `dev`는 RS256/JWKS 계약을 사용합니다. 현재 Gateway의 내부 토큰에는 미디어가 요구하는 발급자와 대상이 없고, 기본 미디어 라우트는 비활성 상태입니다. 미디어에는 Eureka 클라이언트 구성이 아직 없습니다. 실제 연동에서는 다음 조건을 순서대로 확인합니다.
+미디어를 Eureka에 등록하지 않으려면 `MEDIA_EUREKA_ENABLED`를 생략하거나 `false`로 설정합니다. 이 변수를 빈 값으로 설정하면 기동에 실패합니다. `MEDIA_EUREKA_ENABLED=true`로 실행하면 `media-service`를 등록합니다. `EUREKA_SERVER_URL`의 기본값은 `http://localhost:8761/eureka/`이며 팀 환경에서는 Gateway가 조회하는 Eureka 주소를 주입합니다. 필요하면 `eureka.instance.hostname`을 지정하거나 `eureka.instance.prefer-ip-address=true`와 `eureka.instance.ip-address`로 IP를 지정해 Gateway가 접근할 수 있는 주소를 등록합니다. 등록한 주소와 포트는 Eureka의 `MEDIA-SERVICE` 항목에서 확인합니다.
+
+현재 Gateway `main`은 외부 토큰을 공유 HMAC 키로 검증하지만 Auth `dev`는 RS256/JWKS 계약을 사용합니다. 현재 Gateway의 내부 토큰에는 미디어가 요구하는 발급자와 대상이 없고, 기본 미디어 라우트는 비활성 상태입니다. 팀 Gateway의 미디어 라우트와 Auth 연동 설정을 반영한 뒤 다음 순서로 실제 연동을 검증합니다.
 
 1. 테스트 계정으로 Auth에 로그인해 외부 토큰을 받습니다. Gateway가 합의된 RS256 서명과 발급자·대상·만료를 검증하고, 클라이언트가 제공한 내부 헤더를 교체하도록 연결합니다.
 2. Gateway와 미디어에 같은 내부 서명용 키를 주입하고 계정과 발급자·대상이 들어간 내부 토큰을 전달합니다. 미디어 라우트를 열고 `/media-service` 접두사를 제거합니다. 로컬에서는 Gateway가 접근할 수 있는 미디어 HTTP 주소를 지정할 수 있습니다. `lb://media-service`를 사용하려면 미디어의 Eureka 등록을 먼저 구성·확인합니다.
 3. Gateway의 `POST /media-service/api/media`에 로그인 Bearer 토큰, 파일, 용도, 요청 키를 보내 `201 READY`와 업로더를 확인합니다. 같은 요청을 다시 보내 공개 ID가 같고 S3 객체가 하나인지 확인합니다.
 4. 같은 계정으로 Location과 fileUrl을 열고 파일 바이트와 캐시 헤더를 확인합니다. 다른 계정은 미연결 파일의 두 GET 모두 404여야 합니다. 본인이 DELETE를 두 번 보내 각각 204를 받은 뒤 이전 URL의 404를 확인합니다.
-5. 게시판 연동이 준비되면 별도의 파일을 실제 글에 연결하고 비회원 공개 조회, 숨김·삭제 직후 같은 ETag와 이전 URL로 다시 조회했을 때의 차단, 연결 파일 포기 시 409를 확인합니다. 테스트 계정 로그인 실패로 실제 Auth·Gateway·Swagger Execute 검증은 보류 중입니다.
+5. 게시판 연동이 준비되면 별도의 파일을 실제 글에 연결하고 비회원 공개 조회, 숨김·삭제 직후 같은 ETag와 이전 URL로 다시 조회했을 때의 차단, 연결 파일 포기 시 409를 확인합니다. 팀 Eureka에 미디어가 등록되고 Gateway의 미디어 라우트가 적용된 것을 확인한 뒤, 실제 Auth 토큰으로 Swagger의 Execute를 실행해 Gateway 경유를 검증합니다.
 
 Windows에서 테스트:
 
