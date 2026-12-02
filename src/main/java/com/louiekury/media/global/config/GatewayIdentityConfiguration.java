@@ -20,7 +20,7 @@ class GatewayIdentityConfiguration {
     ) {
         var verifier = new GatewayIdentityVerifier(encodedSecret, Clock.systemUTC());
         var registration = new FilterRegistrationBean<>(new GatewayIdentityFilter(verifier));
-        registration.addUrlPatterns(GatewayIdentityFilter.UPLOAD_PATH);
+        registration.addUrlPatterns(GatewayIdentityFilter.UPLOAD_PATH, GatewayIdentityFilter.UPLOAD_PATH + "/*");
         registration.setDispatcherTypes(DispatcherType.REQUEST);
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 20);
         return registration;

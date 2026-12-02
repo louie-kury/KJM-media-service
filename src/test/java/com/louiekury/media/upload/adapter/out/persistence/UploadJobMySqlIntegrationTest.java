@@ -21,6 +21,7 @@ import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUse
 import com.louiekury.media.upload.application.model.GetPreparedUploadJobsQuery;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
+import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobService;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.application.uploadmedia.UploadMediaCommand;
@@ -90,6 +91,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class UploadJobMySqlIntegrationTest {
     private static final String COMPLETION_MIGRATION = "V4__complete_upload_job.sql";
     private static final String PUBLICATION_MIGRATION = "V5__publish_media.sql";
+    private static final String ACCESS_MIGRATION = "V6__media_access.sql";
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 1, 2};
 
     @Test
@@ -130,6 +132,242 @@ class UploadJobMySqlIntegrationTest {
                 assertTrue(rows.next());
                 assertEquals(fileName, rows.getString("file_name"));
             }
+        }
+    }
+
+    @Test
+    @DisplayName("V6는 기존 중복 연결을 보존한 채 거절하고 기존 단일 연결은 유지한다")
+    void guardsV6MigrationOfLegacyAttachments() throws Exception {
+        withLegacyMedia(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION);
+            try (var sql = db.createStatement()) {
+                String extra = """
+                    INSERT INTO media_attachment (uuid,media_id,target_type,target_uuid,created_at)
+                    VALUES (UUID(),41,'POST',UUID(),UTC_TIMESTAMP())
+                    """;
+                sql.executeUpdate(extra);
+                assertThrows(ScriptStatementFailedException.class, () -> applyMigrations(db, ACCESS_MIGRATION));
+                try (var rows = sql.executeQuery("SELECT COUNT(*) FROM media_attachment WHERE media_id=41")) {
+                    assertTrue(rows.next());
+                    assertEquals(2, rows.getInt(1));
+                }
+                sql.executeUpdate("DELETE FROM media_attachment WHERE media_id=41 AND id<>51");
+                applyMigrations(db, ACCESS_MIGRATION);
+                assertThrows(SQLException.class, () -> sql.executeUpdate(extra));
+                try (var rows = sql.executeQuery("""
+                    SELECT m.media_usage, m.upload_job_uuid, m.abandoned_at, a.target_uuid
+                    FROM media m JOIN media_attachment a ON a.media_id=m.id WHERE m.id=41
+                    """)) {
+                    assertTrue(rows.next());
+                    assertNull(rows.getString(1));
+                    assertNull(rows.getString(2));
+                    assertNull(rows.getTimestamp(3));
+                    assertEquals("00000000-0000-0000-0000-000000000052", rows.getString(4));
+                }
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("새 미디어 스키마에 V6를 적용하면 첨부 대상 네 종류만 허용한다")
+    void checksAttachmentTargetsOnFreshSchema() throws Exception {
+        withUploadSchema(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION);
+            verifyAttachmentTargetCheck(db);
+        });
+    }
+
+    @Test
+    @DisplayName("기존 테이블에 대상 CHECK가 없으면 V6가 추가하고 재실행해도 보존한다")
+    void checksAttachmentTargetsOnLegacySchema() throws Exception {
+        withLegacyMedia(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, ACCESS_MIGRATION);
+            verifyAttachmentTargetCheck(db);
+        });
+    }
+
+    @Test
+    @DisplayName("기존 체크 제약이 있는 테이블을 V6가 재실행해도 허용 대상은 유지된다")
+    void checksAttachmentTargetsWithExistingConstraint() throws Exception {
+        withLegacyMedia(db -> {
+            try (var sql = db.createStatement()) {
+                sql.execute("""
+                    ALTER TABLE media_attachment ADD CONSTRAINT chk_attachment_target
+                    CHECK (target_type IN ('PROFILE','POST','PET','CONSULTATION'))
+                    """);
+            }
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, ACCESS_MIGRATION);
+            verifyAttachmentTargetCheck(db);
+        });
+    }
+
+    @Test
+    @DisplayName("기존 파일에 잘못된 연결 유형이 있으면 V6의 첫 DDL 전 중단하고 행을 보존한다")
+    void checksAttachmentTargetsBeforeAnyV6Ddl() throws Exception {
+        withLegacyMedia(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION);
+            try (var sql = db.createStatement()) {
+                assertEquals(1, sql.executeUpdate("UPDATE media_attachment SET target_type='POSTS' WHERE id=51"));
+                verifyRejectedV6(db, "POSTS", false);
+                assertEquals(1, sql.executeUpdate("UPDATE media_attachment SET target_type='post' WHERE id=51"));
+                verifyRejectedV6(db, "post", false);
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("기존 CHECK가 같은 이름이어도 다른 대상 집합을 허용하면 변경 전에 중단한다")
+    void checksAttachmentTargetsRejectsDifferentConstraintDefinition() throws Exception {
+        withLegacyMedia(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION);
+            try (var sql = db.createStatement()) {
+                sql.execute("""
+                    ALTER TABLE media_attachment ADD CONSTRAINT chk_attachment_target
+                    CHECK (target_type IN ('PROFILE','POST','PET','CONSULTATION','POSTS'))
+                    """);
+                verifyRejectedV6(db, "POST", true);
+                assertEquals(1, sql.executeUpdate("UPDATE media_attachment SET target_type='POSTS' WHERE id=51"));
+            }
+        });
+    }
+
+    private static void verifyRejectedV6(Connection db, String expectedTarget, boolean existingCheck)
+        throws SQLException {
+        assertThrows(ScriptStatementFailedException.class, () -> applyMigrations(db, ACCESS_MIGRATION));
+        try (var sql = db.createStatement(); var rows = sql.executeQuery("""
+                    SELECT a.target_type,
+                      EXISTS(SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
+                             AND TABLE_NAME='media' AND COLUMN_NAME='abandoned_at'),
+                      EXISTS(SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE()
+                             AND TABLE_NAME='media_attachment' AND INDEX_NAME='uk_attachment_media'),
+                      EXISTS(SELECT 1 FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE()
+                             AND TABLE_NAME='media_attachment' AND CONSTRAINT_NAME='chk_attachment_target')
+                    FROM media_attachment a WHERE id=51 AND media_id=41
+                    """)) {
+            assertTrue(rows.next());
+            assertEquals(expectedTarget, rows.getString(1));
+            assertFalse(rows.getBoolean(2));
+            assertFalse(rows.getBoolean(3));
+            assertEquals(existingCheck, rows.getBoolean(4));
+        }
+    }
+
+    private static void verifyAttachmentTargetCheck(Connection db) throws SQLException {
+        try (var insert = db.prepareStatement("""
+            INSERT INTO media_attachment (uuid,media_id,target_type,target_uuid,created_at)
+            SELECT UUID(), id, ?, UUID(), UTC_TIMESTAMP() FROM media WHERE uuid=?
+            """)) {
+            for (String type : List.of("PROFILE", "POST", "PET", "CONSULTATION")) {
+                insert.setString(1, type);
+                insert.setString(2, createPostMedia(db, UUID.randomUUID()).toString());
+                assertEquals(1, insert.executeUpdate(), type);
+            }
+            insert.setString(2, createPostMedia(db, UUID.randomUUID()).toString());
+            for (String invalid : List.of("POSTS", "post", "Post")) {
+                insert.setString(1, invalid);
+                var failure = assertThrows(SQLException.class, insert::executeUpdate, invalid);
+                assertEquals(3819, failure.getErrorCode(), invalid);
+                assertTrue(failure.getMessage().contains("chk_attachment_target"), failure.getMessage());
+            }
+        }
+    }
+
+    private static UUID createPostMedia(Connection db, UUID owner) throws SQLException {
+        UUID id = UUID.randomUUID();
+        try (var job = db.prepareStatement("""
+            INSERT INTO upload_job (job_uuid,object_key,uploader_uuid,media_usage,status,created_at,updated_at,
+                                    file_name,content_type,file_size,checksum_sha256)
+            VALUES (UUID_TO_BIN(UUID()),?,UUID_TO_BIN(?),'POST_ATTACHMENT','COMPLETED',UTC_TIMESTAMP(6),
+                    UTC_TIMESTAMP(6),?,'image/png',11,UNHEX(REPEAT('00',32)))
+            """); var published = db.prepareStatement("""
+                INSERT INTO media (uuid,uploader_uuid,upload_job_uuid,object_key,media_usage,file_name,
+                                   content_type,file_size,created_at,updated_at)
+                SELECT ?,BIN_TO_UUID(uploader_uuid),job_uuid,object_key,media_usage,file_name,content_type,
+                       file_size,created_at,updated_at FROM upload_job WHERE object_key=?
+                """)) {
+            job.setString(1, id.toString());
+            job.setString(2, owner.toString());
+            job.setString(3, id + ".png");
+            assertEquals(1, job.executeUpdate());
+            published.setString(1, id.toString());
+            published.setString(2, id.toString());
+            assertEquals(1, published.executeUpdate());
+        }
+        return id;
+    }
+
+    private static void verifyPostAccessTransitions(MediaAccessStorePort store, DataSource source) throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID post = UUID.randomUUID();
+        try (var db = source.getConnection()) {
+            UUID removed = createPostMedia(db, owner);
+            assertEquals(
+                ErrorCode.NOT_FOUND,
+                assertThrows(BusinessException.class, () -> store.abandon(removed, UUID.randomUUID())).getErrorCode()
+            );
+            store.abandon(removed, owner);
+            try (var state = db.prepareStatement("SELECT abandoned_at, deleted_at FROM media WHERE uuid=?")) {
+                state.setString(1, removed.toString());
+                Instant at;
+                try (var rows = state.executeQuery()) {
+                    assertTrue(rows.next());
+                    at = rows.getTimestamp(1).toInstant();
+                    assertNull(rows.getTimestamp(2));
+                }
+                store.abandon(removed, owner);
+                try (var rows = state.executeQuery()) {
+                    assertTrue(rows.next());
+                    assertEquals(at, rows.getTimestamp(1).toInstant());
+                }
+            }
+            assertTrue(store.find(removed).isEmpty());
+            assertEquals(
+                ErrorCode.NOT_FOUND,
+                assertThrows(BusinessException.class, () -> store.attachPost(removed, owner, post)).getErrorCode()
+            );
+
+            UUID linked = createPostMedia(db, owner);
+            store.attachPost(linked, owner, post);
+            store.attachPost(linked, owner, post);
+            assertEquals(post, store.find(linked).orElseThrow().getTargetId());
+            assertEquals(
+                ErrorCode.NOT_FOUND,
+                assertThrows(BusinessException.class, () -> store.abandon(linked, UUID.randomUUID())).getErrorCode()
+            );
+            assertEquals(
+                ErrorCode.MEDIA_IN_USE,
+                assertThrows(BusinessException.class, () -> store.abandon(linked, owner)).getErrorCode()
+            );
+
+            UUID racing = createPostMedia(db, owner);
+            var start = new CyclicBarrier(2);
+            var pool = Executors.newFixedThreadPool(2);
+            try {
+                var attach = pool.submit(() -> mutationResult(start, () -> store.attachPost(racing, owner, post)));
+                var abandon = pool.submit(() -> mutationResult(start, () -> store.abandon(racing, owner)));
+                String attachResult = attach.get(10, TimeUnit.SECONDS);
+                String abandonResult = abandon.get(10, TimeUnit.SECONDS);
+                if ("success".equals(attachResult)) {
+                    assertEquals("MEDIA_IN_USE", abandonResult);
+                    assertEquals(post, store.find(racing).orElseThrow().getTargetId());
+                } else {
+                    assertEquals("NOT_FOUND", attachResult);
+                    assertEquals("success", abandonResult);
+                    assertTrue(store.find(racing).isEmpty());
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+        }
+    }
+
+    private static String mutationResult(CyclicBarrier start, Runnable action) throws Exception {
+        start.await(5, TimeUnit.SECONDS);
+        try {
+            action.run();
+            return "success";
+        } catch (BusinessException expected) {
+            return expected.getErrorCode().name();
         }
     }
 
@@ -179,6 +417,13 @@ class UploadJobMySqlIntegrationTest {
     }
 
     private static void withLegacyMedia(LegacyMediaCheck check) throws Exception {
+        withUploadSchema(db -> {
+            applyFixture(db, "legacy_media.sql");
+            check.verify(db);
+        });
+    }
+
+    private static void withUploadSchema(LegacyMediaCheck check) throws Exception {
         String url = required("MEDIA_TEST_JDBC_URL");
         String user = required("MEDIA_TEST_DB_USER");
         String password = required("MEDIA_TEST_DB_PASSWORD");
@@ -197,7 +442,6 @@ class UploadJobMySqlIntegrationTest {
                 COMPLETION_MIGRATION
             );
             try (var connection = isolated.getConnection()) {
-                applyFixture(connection, "legacy_media.sql");
                 check.verify(connection);
             }
         } finally {
@@ -352,6 +596,7 @@ class UploadJobMySqlIntegrationTest {
             }
             applyMigrations(isolated, COMPLETION_MIGRATION, PUBLICATION_MIGRATION);
             applyMigrations(isolated, PUBLICATION_MIGRATION);
+            applyMigrations(isolated, ACCESS_MIGRATION);
             try (var connection = isolated.getConnection(); var statement = connection.createStatement()) {
                 var invalid = assertThrows(
                     SQLException.class,
@@ -405,6 +650,7 @@ class UploadJobMySqlIntegrationTest {
                 );
                 verifyPreparedUpload(context, isolated, writeProbe);
                 verifyCompletionRecovery(context, isolated, writeProbe, repository);
+                verifyPostAccessTransitions(context.getBean(MediaAccessStorePort.class), isolated);
                 var time = Instant.parse("2026-11-29T12:00:00.123456Z");
                 var job = new UploadJob(
                     UUID.randomUUID(),
@@ -640,7 +886,8 @@ class UploadJobMySqlIntegrationTest {
                         "V2__add_upload_job_metadata.sql",
                         "V3__index_upload_job_candidates.sql",
                         COMPLETION_MIGRATION,
-                        PUBLICATION_MIGRATION
+                        PUBLICATION_MIGRATION,
+                        ACCESS_MIGRATION
                     );
                     try (var context = new SpringApplicationBuilder(MediaApplication.class)
                         .initializers(
@@ -790,6 +1037,14 @@ class UploadJobMySqlIntegrationTest {
         }
         assertEquals(before + 4, client.listObjectsV2(request -> request.bucket(bucket)).contents().size());
         assertEquals(beforeAttempts + 4, storage.putAttempts.get());
+        var access = context.getBean(MediaAccessStorePort.class);
+        String key = access.find(first.getMediaId()).orElseThrow().getObjectKey();
+        access.abandon(first.getMediaId(), uploader);
+        var replay = upload.uploadMedia(publicUpload(uploader, "receipt.png", "repeatable-request"));
+        assertEquals(first.getMediaId(), replay.getMediaId());
+        assertTrue(access.find(first.getMediaId()).isEmpty());
+        assertEquals(beforeAttempts + 4, storage.putAttempts.get());
+        assertArrayEquals(PNG, client.getObjectAsBytes(request -> request.bucket(bucket).key(key)).asByteArray());
     }
 
     private static UUID attemptConcurrentPublication(UploadMediaUseCase upload, UUID uploader, CyclicBarrier barrier)

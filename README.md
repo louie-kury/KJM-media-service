@@ -23,7 +23,7 @@ Gateway는 `POST /media-service/api/media`를 미디어의 `POST /api/media`로 
 
 Gateway가 전달한 `X-Account-Id`와 `X-Internal-Token`은 각각 하나여야 합니다. 미디어는 내부 JWT의 HS256 서명, 발급자 `gateway`, 대상 `media-service`, 발급과 만료 시각을 확인합니다. 토큰 수명은 최대 60초이며 토큰의 `sub`와 `accountId`가 헤더의 같은 UUID와 일치해야 합니다. 업로더는 이렇게 검증한 계정에서 정합니다.
 
-파일 저장과 공개 행 저장이 확인되면 `201 Created`를 반환합니다. `Location`은 `/media-service/api/media/{mediaId}`이고 `data`에는 공개 `mediaId`, 파일명, MIME, 크기, `fileUrl`, 용도, `READY` 상태, 생성 시각이 들어갑니다. 상세·파일 조회와 미연결 파일 포기 API는 후속 작업입니다.
+파일 저장과 공개 행 저장이 확인되면 `201 Created`를 반환합니다. `Location`은 `/media-service/api/media/{mediaId}`이고 `data`에는 공개 `mediaId`, 파일명, MIME, 크기, `fileUrl`, 용도, `READY` 상태, 생성 시각이 들어갑니다.
 
 요청 키는 업로더별로 비교합니다. 영문 대·소문자, 숫자, 점, 밑줄, 하이픈으로 1~128자까지 허용하고 대·소문자를 구분합니다. 동일 키에 용도와 검증된 파일 정보가 같으면 기존 작업을 조회하거나 복구해 같은 공개 ID를 반환합니다. 같은 키의 재요청이 새 S3 PUT을 시작하는 횟수는 0회입니다. 키는 업로드 기록과 함께 보관합니다.
 
@@ -36,6 +36,22 @@ Gateway가 전달한 `X-Account-Id`와 `X-Internal-Token`은 각각 하나여야
 | `503 STORAGE_UNAVAILABLE` | 저장 결과를 확인할 수 없습니다. 같은 키로 기존 작업을 다시 확인할 수 있습니다. |
 | `503 STORAGE_REJECTED` | 저장소의 PUT 거절이 확인됐습니다. 같은 키는 저장을 다시 시도하지 않습니다. |
 
+## 상세·파일 조회와 미연결 파일 포기
+
+아래 경로는 미디어 서비스 기준입니다. Gateway에서는 각 경로 앞에 `/media-service`를 붙입니다.
+
+| 요청 | 성공 | 거절 또는 장애 |
+| --- | --- | --- |
+| `GET /api/media/{mediaId}` | `200`과 업로드와 같은 상세 정보, `Cache-Control: no-store` | 없는 파일, 포기·삭제된 파일, 권한 없는 요청은 `404 NOT_FOUND` |
+| `GET /api/media/{mediaId}/file` | `200`과 파일 바이트, 검증된 MIME, 안전하게 인코딩한 inline 파일명 | 상세와 같은 권한 검사. S3 객체 부재는 404, 전송 시작 전 저장소 장애는 `503 STORAGE_UNAVAILABLE` |
+| `DELETE /api/media/{mediaId}` | 업로더의 미연결 파일 포기 및 동일 요청의 반복은 본문 없는 `204` | 미인증 401, 타인·부재 404, 본인 소유의 연결 파일은 `409 MEDIA_IN_USE` |
+
+조회는 내부 신원 헤더 둘과 Authorization 헤더가 모두 없을 때 비회원으로 처리합니다. 누락·중복·검증 실패한 내부 신원 또는 외부 Bearer만 직접 전달한 요청은 401입니다. 미연결 파일은 업로더만 읽을 수 있습니다. 포기는 UTC 포기 시각을 한 번 기록하며 이후 조회와 새 연결을 차단합니다. 실제 S3 삭제와 `deleted_at` 기록은 후속 정리 작업에서 처리합니다.
+
+연결된 게시글 첨부는 상세·파일 요청마다 게시글 ID, 미디어 ID, 요청자로 현재 권한을 확인합니다. 게시판의 서비스 간 권한 조회 및 연결 생성 계약은 협의 중이며, 현재 기본 구성은 게시글 첨부 조회에 `503 MEDIA_ACCESS_UNAVAILABLE`을 반환합니다. 권한 구현이 허용한 공개 파일은 비회원도 볼 수 있고, 비공개 파일은 허용된 회원만 볼 수 있습니다. 명시적 거절·지원하지 않는 연결은 404입니다. `MediaAccessStorePort.attachPost`는 미디어 내부의 연결 쓰기 메서드입니다. 포기와 같은 DB 행을 잠그고 완료된 본인 게시글용 업로드 한 건에만 연결합니다. 게시판이 호출할 HTTP API는 아직 합의 전입니다.
+
+파일 응답은 공개일 때 `Cache-Control: no-cache`, 비공개일 때 `private, no-cache`와 미디어 UUID 기반 ETag를 사용합니다. `If-None-Match`가 일치해도 현재 읽기 권한을 확인하고 저장 객체를 연 뒤에만 304를 반환합니다. MP4의 Range 요청은 전체 파일을 200으로 반환합니다. 스트림은 정상 종료와 전송 실패 모두 닫고, 이미 전송을 시작한 뒤의 장애는 전송 중단으로 기록합니다.
+
 ### 개발용 Swagger UI 및 Gateway 검증
 
 `SPRING_PROFILES_ACTIVE=dev`로 실행하면 미디어 서버의 `/swagger-ui/index.html`과 `/v3/api-docs`를 열 수 있습니다. `MEDIA_GATEWAY_BASE_URL`에는 Gateway 주소를 지정합니다. 기본값은 `http://localhost:8080`이며 OpenAPI가 `/media-service` 접두사를 붙입니다. 미디어에 직접 연 UI에서 Gateway로 요청하려면 개발 환경의 교차 출처 허용 설정이 필요합니다. Gateway에서 Swagger UI를 집약하면 같은 출처로 요청할 수 있습니다.
@@ -45,6 +61,8 @@ Gateway가 전달한 `X-Account-Id`와 `X-Internal-Token`은 각각 하나여야
 1. 테스트 계정으로 Auth에 로그인해 외부 토큰을 받습니다. Gateway가 합의된 RS256 서명과 발급자·대상·만료를 검증하고, 클라이언트가 제공한 내부 헤더를 교체하도록 연결합니다.
 2. Gateway와 미디어에 같은 내부 서명용 키를 주입하고 계정과 발급자·대상이 들어간 내부 토큰을 전달합니다. 미디어 라우트를 열고 `/media-service` 접두사를 제거합니다. 로컬에서는 Gateway가 접근할 수 있는 미디어 HTTP 주소를 지정할 수 있습니다. `lb://media-service`를 사용하려면 미디어의 Eureka 등록을 먼저 구성·확인합니다.
 3. Gateway의 `POST /media-service/api/media`에 로그인 Bearer 토큰, 파일, 용도, 요청 키를 보내 `201 READY`와 업로더를 확인합니다. 같은 요청을 다시 보내 공개 ID가 같고 S3 객체가 하나인지 확인합니다.
+4. 같은 계정으로 Location과 fileUrl을 열고 파일 바이트와 캐시 헤더를 확인합니다. 다른 계정은 미연결 파일의 두 GET 모두 404여야 합니다. 본인이 DELETE를 두 번 보내 각각 204를 받은 뒤 이전 URL의 404를 확인합니다.
+5. 게시판 연동이 준비되면 별도의 파일을 실제 글에 연결하고 비회원 공개 조회, 숨김·삭제 직후 같은 ETag와 이전 URL로 다시 조회했을 때의 차단, 연결 파일 포기 시 409를 확인합니다. 테스트 계정 로그인 실패로 실제 Auth·Gateway·Swagger Execute 검증은 보류 중입니다.
 
 Windows에서 테스트:
 
@@ -145,11 +163,11 @@ JPEG, PNG, WebP 및 게시글용 MP4의 기본 식별 정보와 실제 읽은 �
 
 자동 재검사와 장기 보류 대응은 만료 정리 단계에서 다룹니다. S3Mock과 로컬 서비스 HTTP는 격리 환경의 검사 범위입니다. 실제 AWS 및 Auth·Gateway 경유 연동은 별도로 확인합니다.
 
-내부 읽기 포트는 객체 키로 S3 파일을 스트림으로 반환합니다. 호출자는 읽기 완료·중단·실패 시 스트림을 닫아야 하며, 완료 전 닫으면 남은 다운로드를 중단합니다. 요청 중 객체 부재와 저장소 장애는 구분하고, 스트림을 받은 뒤 읽기 오류는 IOException으로 전달합니다. 조회 결과만으로 저장 완료나 삭제의 안전성을 판단하지 않습니다. 파일 제공에 필요한 권한 검사와 읽기 HTTP API는 후속 작업입니다.
+내부 읽기 포트는 객체 키로 S3 파일을 스트림으로 반환합니다. 호출자는 읽기 완료·중단·실패 시 스트림을 닫아야 하며, 완료 전 닫으면 남은 다운로드를 중단합니다. 요청 중 객체 부재와 저장소 장애는 구분하고, 스트림을 받은 뒤 읽기 오류는 IOException으로 전달합니다. 공개 파일 HTTP 경로는 공통 접근 판정 후 이 스트림을 엽니다.
 
 ## MySQL 마이그레이션
 
-마이그레이션은 수동입니다. 빈 DB에서는 V1 → V2 → V3 → V4 → V5 순서로 각각 한 번 적용하고 기존 DB에서는 아직 적용하지 않은 마이그레이션을 순서대로 적용합니다. 저장소 루트에서 MySQL 클라이언트를 실행하고 대상 DB를 선택한 뒤 필요한 줄을 입력합니다.
+마이그레이션은 수동입니다. 빈 DB에서는 V1부터 V6까지 순서대로 적용하고 기존 DB에서는 아직 적용하지 않은 마이그레이션을 순서대로 적용합니다. 저장소 루트에서 MySQL 클라이언트를 실행하고 대상 DB를 선택한 뒤 필요한 줄을 입력합니다.
 
 ```sql
 source src/main/resources/db/migration/V1__create_upload_job.sql;
@@ -179,6 +197,16 @@ V5 실행 전 마이그레이션 대상 DB를 선택하고 이전 버전의 DB �
 source src/main/resources/db/migration/V5__publish_media.sql;
 ```
 
-MySQL에서는 각 DDL 문이 개별 커밋됩니다. 이전 V5가 `upload_job` 변경 뒤에 중단된 DB에도 이 스크립트로 미디어 변경을 이어 적용할 수 있습니다. 이미 V5가 완료된 DB의 재실행은 변경 없이 끝납니다. SQL 오류가 없고 `SHOW CREATE TABLE upload_job;`과 `SHOW CREATE TABLE media;`에서 V5의 컬럼과 제약을 확인한 후 신버전을 시작합니다. 첫 `COMPLETED` 행이 생긴 뒤에는 V4 이전 버전이 그 상태를 읽을 수 없습니다. 완료 쓰기를 중단해야 할 경우에는 두 상태를 읽을 수 있는 버전을 유지합니다.
+MySQL에서는 각 DDL 문이 개별 커밋됩니다. 이전 V5가 `upload_job` 변경 뒤에 중단된 DB에도 이 스크립트로 미디어 변경을 이어 적용할 수 있습니다. 이미 V5가 완료된 DB의 재실행은 변경 없이 끝납니다. SQL 오류가 없고 `SHOW CREATE TABLE upload_job;`과 `SHOW CREATE TABLE media;`에서 V5의 컬럼과 제약을 확인한 후 V6로 진행합니다. 첫 `COMPLETED` 행이 생긴 뒤에는 V4 이전 버전이 그 상태를 읽을 수 없습니다. 완료 쓰기를 중단해야 할 경우에는 두 상태를 읽을 수 있는 버전을 유지합니다.
+
+첨부 쓰기를 중지한 상태에서 V6를 적용합니다. `chk_attachment_target`은 `target_type`으로 정확히 `PROFILE`, `POST`, `PET`, `CONSULTATION` 네 값을 허용합니다. 소문자 등 허용되지 않은 값, 한 미디어의 다중 연결, 비활성 상태이거나 인식할 수 없는 정의의 동명 CHECK가 발견되면 DDL을 실행하기 전에 중단합니다. 기존 행과 제약은 보존됩니다. `v6_preflight_error`와 SQL 오류를 확인하고 해당 행이나 제약을 담당자와 검토합니다.
+
+```sql
+source src/main/resources/db/migration/V6__media_access.sql;
+SHOW CREATE TABLE media_attachment;
+SHOW CREATE TABLE media;
+```
+
+V6는 신규 테이블과 제약이 누락된 기존 테이블에 바이너리 비교 CHECK를 추가합니다. 공통 원본의 네 값 IN 조건은 같은 이름의 바이너리 비교 조건으로 교체하며, 이미 같은 바이너리 비교를 수행하는 CHECK는 보존합니다. 위 `SHOW CREATE TABLE` 결과에서 `chk_attachment_target`이 바이너리로 변환한 대상 값과 네 대문자 값을 비교하고 `NOT ENFORCED` 표시가 없는지 확인합니다. `uk_attachment_media`가 `media_id` 한 컬럼의 UNIQUE이고 `media.abandoned_at`이 NULL을 허용하는 DATETIME(6)이면 신버전을 시작합니다. 격리 DB에서는 위 `mysqlTest --rerun`으로 마이그레이션과 연결·포기 경쟁을 검사합니다.
 
 V1에서 생성한 행은 파일명·MIME·크기가 모두 NULL입니다. V4 이전 행의 SHA-256도 NULL입니다. 시간은 UTC 기준이며 마이크로초 정밀도를 사용합니다.
