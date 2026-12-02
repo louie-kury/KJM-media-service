@@ -70,7 +70,7 @@ public class UploadJobPersistenceMapper {
             .array();
     }
 
-    private UUID toUuid(byte[] bytes) {
+    public UUID toUuid(byte[] bytes) {
         var buffer = ByteBuffer.wrap(bytes);
         return new UUID(buffer.getLong(), buffer.getLong());
     }

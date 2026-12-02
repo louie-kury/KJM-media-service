@@ -11,27 +11,36 @@ import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
 import com.louiekury.media.storage.application.model.ObservedObject;
+import com.louiekury.media.upload.adapter.in.scheduler.UploadRecoverySchedulerAdapter;
+import com.louiekury.media.upload.adapter.out.mysql.UploadRecoveryCheckpointAdapter;
+import com.louiekury.media.upload.adapter.out.mysql.mapper.UploadRecoveryCheckpointMapper;
+import com.louiekury.media.upload.adapter.out.mysql.repository.UploadRecoveryCheckpointRepository;
 import com.louiekury.media.upload.application.PreparedUploadException;
 import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJobUseCase;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadUseCase;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
+import com.louiekury.media.upload.application.model.UploadRecoveryCheckpoint;
 import com.louiekury.media.upload.application.port.in.dto.CreatePreparedUploadRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.CreateUploadJobRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
+import com.louiekury.media.upload.application.port.out.UploadRecoveryCheckpointPort;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobService;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
+import com.louiekury.media.upload.application.service.command.RecheckUploadJobsService;
 import com.louiekury.media.upload.application.uploadmedia.UploadMediaUseCase;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
+import com.sun.net.httpserver.HttpServer;
 import jakarta.persistence.EntityManagerFactory;
 import java.io.ByteArrayInputStream;
 import java.io.PrintWriter;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
@@ -44,15 +53,21 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Logger;
@@ -64,11 +79,13 @@ import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.support.EncodedResource;
 import org.springframework.jdbc.datasource.init.ScriptStatementFailedException;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -92,6 +109,7 @@ class UploadJobMySqlIntegrationTest {
     private static final String COMPLETION_MIGRATION = "V4__complete_upload_job.sql";
     private static final String PUBLICATION_MIGRATION = "V5__publish_media.sql";
     private static final String ACCESS_MIGRATION = "V6__media_access.sql";
+    private static final String CHECKPOINT_MIGRATION = "V7__upload_recovery_checkpoint.sql";
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 1, 2};
 
     @Test
@@ -538,6 +556,342 @@ class UploadJobMySqlIntegrationTest {
             statement.setString(1, status);
             statement.setString(2, status);
             return statement.executeUpdate();
+        }
+    }
+
+    @Test
+    @DisplayName("스케줄러는 UTC 마이크로초 경계와 UUID 바이트 순서로 한 페이지씩 읽고 재접속 후 이어 간다")
+    void resumesScheduledRecoveryInUtcAndBinaryUuidOrder() throws Exception {
+        withUploadSchema(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, CHECKPOINT_MIGRATION);
+            Instant boundary = Instant.parse("2026-12-01T08:00:00.123456Z");
+            UUID first = new UUID(0, 1);
+            UUID second = new UUID(Long.MIN_VALUE, 0);
+            List<String> observedKeys = new ArrayList<>();
+            String schema = db.getCatalog();
+            try (var context = openRecoveryContext(schema)) {
+                var jobs = new JpaUploadJobAccess(context);
+                String checksum = sha256(PNG);
+                jobs.create(scheduledCandidate(second, "second.png", boundary, checksum));
+                jobs.create(scheduledCandidate(first, "first.png", boundary, checksum));
+                var checkpoints = context.getBean(UploadRecoveryCheckpointPort.class);
+                assertRecoveryCheckpoint(checkpoints.load(), 0, null, null);
+
+                recoveryScheduler(context, boundary.minusNanos(1), observedKeys).recheckUploadJobs();
+                assertEquals(List.of(), observedKeys);
+                assertRecoveryCheckpoint(checkpoints.load(), 2, null, null);
+
+                recoveryScheduler(context, boundary.plusNanos(999), observedKeys).recheckUploadJobs();
+                assertEquals(List.of("first.png"), observedKeys);
+                assertRecoveryCheckpoint(checkpoints.load(), 4, boundary, first);
+            }
+
+            try (var freshConnection = openRecoveryContext(schema)) {
+                var checkpoints = freshConnection.getBean(UploadRecoveryCheckpointPort.class);
+                assertRecoveryCheckpoint(checkpoints.load(), 4, boundary, first);
+                var scheduler = recoveryScheduler(freshConnection, boundary.plusSeconds(1), observedKeys);
+                scheduler.recheckUploadJobs();
+                assertEquals(List.of("first.png", "second.png"), observedKeys);
+                assertRecoveryCheckpoint(checkpoints.load(), 5, boundary, second);
+                scheduler.recheckUploadJobs();
+                assertEquals(List.of("first.png", "second.png"), observedKeys);
+                assertRecoveryCheckpoint(checkpoints.load(), 6, null, null);
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("V7은 체크포인트 제약을 적용하고 경쟁하는 두 저장 중 한 버전만 반영한다")
+    void enforcesV7CheckpointConstraintsAndCompareAndSet() throws Exception {
+        withUploadSchema(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, CHECKPOINT_MIGRATION);
+            try (var sql = db.createStatement()) {
+                for (String invalid : List
+                    .of(
+                        "id = 2",
+                        "version = -1",
+                        "cursor_updated_at = '2026-12-01 08:00:00.123456'",
+                        "cursor_job_uuid = UUID_TO_BIN(UUID())",
+                        "cursor_updated_at = '2026-12-01 08:00:00.123456', cursor_job_uuid = UUID_TO_BIN(UUID())",
+                        "cutoff_at = '2026-12-01 08:00:00.123455', "
+                            + "cursor_updated_at = '2026-12-01 08:00:00.123456', cursor_job_uuid = UUID_TO_BIN(UUID())"
+                    )) {
+                    var failure = assertThrows(
+                        SQLException.class,
+                        () -> sql.executeUpdate("UPDATE upload_recovery_checkpoint SET " + invalid + " WHERE id = 1"),
+                        invalid
+                    );
+                    assertEquals(3819, failure.getErrorCode(), invalid);
+                }
+            }
+            try (var context = openRecoveryContext(db.getCatalog())) {
+                var checkpoints = context.getBean(UploadRecoveryCheckpointPort.class);
+                var initial = checkpoints.load();
+                assertRecoveryCheckpoint(initial, 0, null, null);
+                Instant cutoff = Instant.parse("2026-12-01T08:00:00.123456Z");
+                var first = UploadJobCursor.of(cutoff, new UUID(0, 1));
+                var second = UploadJobCursor.of(cutoff, new UUID(Long.MIN_VALUE, 0));
+                var start = new CyclicBarrier(2);
+                var executor = Executors.newFixedThreadPool(2);
+                try {
+                    var firstWrite = executor.submit(() -> {
+                        start.await(10, TimeUnit.SECONDS);
+                        return checkpoints.save(initial, cutoff, first);
+                    });
+                    var secondWrite = executor.submit(() -> {
+                        start.await(10, TimeUnit.SECONDS);
+                        return checkpoints.save(initial, cutoff, second);
+                    });
+                    boolean firstWon = firstWrite.get(15, TimeUnit.SECONDS);
+                    assertEquals(!firstWon, secondWrite.get(15, TimeUnit.SECONDS));
+                    var winner = firstWon ? first : second;
+                    assertFalse(checkpoints.save(initial, null, null));
+                    assertRecoveryCheckpoint(checkpoints.load(), 1, cutoff, winner.getJobId());
+                    applyMigrations(db, CHECKPOINT_MIGRATION);
+                    assertRecoveryCheckpoint(checkpoints.load(), 1, cutoff, winner.getJobId());
+                    try (var sql = db.createStatement(); var row = sql.executeQuery("""
+                            SELECT CAST(cutoff_at AS CHAR), CAST(cursor_updated_at AS CHAR), HEX(cursor_job_uuid)
+                            FROM upload_recovery_checkpoint
+                            """)) {
+                        assertTrue(row.next());
+                        assertEquals("2026-12-01 08:00:00.123456", row.getString(1));
+                        assertEquals("2026-12-01 08:00:00.123456", row.getString(2));
+                        assertEquals(
+                            firstWon ? "00000000000000000000000000000001" : "80000000000000000000000000000000",
+                            row.getString(3)
+                        );
+                        assertFalse(row.next());
+                    }
+                } finally {
+                    executor.shutdownNow();
+                }
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("스케줄러가 지연 객체를 완료하면 같은 키의 사용자 재시도가 같은 공개 ID로 발행한다")
+    void completesDelayedObjectForPublicationOnIdempotentRetry() throws Exception {
+        withUploadSchema(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, CHECKPOINT_MIGRATION);
+            String checksum = sha256(PNG);
+            var visible = new AtomicBoolean();
+            List<String> requests = new CopyOnWriteArrayList<>();
+            var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/", exchange -> {
+                String method = exchange.getRequestMethod();
+                requests.add(method);
+                try (exchange) {
+                    if (!"/test-bucket/delayed.png".equals(exchange.getRequestURI().getPath())) {
+                        exchange.sendResponseHeaders(404, -1);
+                    } else if ("HEAD".equals(method)) {
+                        if (visible.get()) {
+                            var headers = exchange.getResponseHeaders();
+                            headers.set("Content-Length", Integer.toString(PNG.length));
+                            headers.set("Content-Type", "image/png");
+                            headers.set("x-amz-checksum-sha256", checksum);
+                            headers.set("x-amz-checksum-type", "FULL_OBJECT");
+                            exchange.sendResponseHeaders(200, -1);
+                        } else {
+                            exchange.sendResponseHeaders(404, -1);
+                        }
+                    } else if ("GET".equals(method)) {
+                        byte[] missing = "<Error><Code>NoSuchKey</Code></Error>".getBytes(StandardCharsets.UTF_8);
+                        exchange.sendResponseHeaders(404, missing.length);
+                        exchange.getResponseBody().write(missing);
+                    } else {
+                        exchange.sendResponseHeaders(405, -1);
+                    }
+                }
+            });
+            server.start();
+            try (
+                var storage = new S3MediaObjectStorageAdapter(
+                    S3Client
+                        .builder()
+                        .endpointOverride(URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
+                        .region(Region.US_EAST_1)
+                        .credentialsProvider(
+                            StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))
+                        )
+                        .forcePathStyle(true),
+                    "test-bucket"
+                );
+                var context = openRecoveryContext(db.getCatalog(), Optional.of(storage))) {
+                verifyScheduledPublication(db, context, checksum, visible, requests);
+            } finally {
+                server.stop(0);
+            }
+        });
+    }
+
+    private static void verifyScheduledPublication(
+        Connection db,
+        ConfigurableApplicationContext context,
+        String checksum,
+        AtomicBoolean visible,
+        List<String> requests
+    ) throws SQLException {
+        Instant preparedAt = Instant.parse("2026-12-01T08:00:00.123456Z");
+        String key = "delayed.png";
+        String requestKey = "retry-after-scheduler";
+        UUID jobId = UUID.randomUUID();
+        UUID uploader = UUID.randomUUID();
+        context
+            .getBean(CreateUploadJobUseCase.class)
+            .createUploadJob(
+                CreateUploadJobRequestDto
+                    .of(
+                        jobId,
+                        key,
+                        uploader,
+                        MediaUsage.PET_PROFILE,
+                        preparedAt,
+                        preparedAt,
+                        key,
+                        "image/png",
+                        (long) PNG.length,
+                        checksum,
+                        requestKey
+                    )
+            );
+        var jobs = new JpaUploadJobAccess(context);
+        var scheduler = recoveryScheduler(context, preparedAt, context.getBean(RecoverUploadJobUseCase.class));
+
+        scheduler.recheckUploadJobs();
+        assertEquals(List.of("HEAD", "GET"), requests);
+        assertEquals("PREPARED", jobs.findById(jobId).orElseThrow().getStatus());
+        assertPublishedRowCount(db, 0);
+
+        visible.set(true);
+        scheduler.recheckUploadJobs();
+        assertEquals(List.of("HEAD", "GET"), requests, "현재 순회의 끝에서 초기화해야 합니다");
+        scheduler.recheckUploadJobs();
+
+        var completed = jobs.findById(jobId).orElseThrow();
+        assertEquals("COMPLETED", completed.getStatus());
+        assertTrue(completed.getUpdatedAt().isAfter(preparedAt));
+        assertEquals(List.of("HEAD", "GET", "HEAD"), requests);
+        assertPublishedRowCount(db, 0);
+
+        var upload = context.getBean(UploadMediaUseCase.class);
+        var first = upload.uploadMedia(publicUpload(uploader, key, requestKey));
+        var replay = upload.uploadMedia(publicUpload(uploader, key, requestKey));
+        assertNotNull(first.getMediaId());
+        assertEquals(first.getMediaId(), replay.getMediaId());
+        assertEquals(
+            key,
+            context.getBean(MediaAccessStorePort.class).find(first.getMediaId()).orElseThrow().getObjectKey()
+        );
+        assertEquals(completed.getUpdatedAt(), jobs.findById(jobId).orElseThrow().getUpdatedAt());
+        assertEquals(List.of("HEAD", "GET", "HEAD"), requests);
+        assertPublishedRowCount(db, 1);
+    }
+
+    private static void assertPublishedRowCount(Connection db, int expected) throws SQLException {
+        try (var query = db.createStatement(); var rows = query.executeQuery("SELECT COUNT(*) FROM media")) {
+            assertTrue(rows.next());
+            assertEquals(expected, rows.getInt(1));
+        }
+    }
+
+    private static ConfigurableApplicationContext openRecoveryContext(String schema) {
+        return openRecoveryContext(schema, Optional.empty());
+    }
+
+    private static ConfigurableApplicationContext openRecoveryContext(
+        String schema,
+        Optional<S3MediaObjectStorageAdapter> storage
+    ) {
+        return new SpringApplicationBuilder(MediaApplication.class)
+            .web(WebApplicationType.NONE)
+            .initializers(application -> {
+                var context = (GenericApplicationContext) application;
+                storage
+                    .ifPresent(
+                        adapter -> context
+                            .addBeanFactoryPostProcessor(
+                                beans -> beans.registerSingleton("s3MediaObjectStorage", adapter)
+                            )
+                    );
+                context
+                    .registerBean(
+                        UploadRecoveryCheckpointPort.class,
+                        () -> new UploadRecoveryCheckpointAdapter(
+                            context.getBean(UploadRecoveryCheckpointRepository.class),
+                            new UploadRecoveryCheckpointMapper(context.getBean(UploadJobPersistenceMapper.class))
+                        )
+                    );
+            })
+            .run(
+                "--spring.datasource.url=" + withDatabase(required("MEDIA_TEST_JDBC_URL"), schema),
+                "--spring.datasource.username=" + required("MEDIA_TEST_DB_USER"),
+                "--spring.datasource.password=" + required("MEDIA_TEST_DB_PASSWORD"),
+                "--spring.jpa.hibernate.ddl-auto=none",
+                "--media.s3.bucket=test-bucket",
+                "--media.s3.region=us-east-1",
+                "--media.upload-recovery.enabled=false"
+            );
+    }
+
+    private static UploadRecoverySchedulerAdapter recoveryScheduler(
+        ConfigurableApplicationContext context,
+        Instant cutoff,
+        List<String> observedKeys
+    ) {
+        var recovery = new RecoverUploadJobService(context.getBean(GetUploadJobPort.class), key -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            observedKeys.add(key);
+            return Optional.empty();
+        }, context.getBean(CompleteUploadJobUseCase.class));
+        return recoveryScheduler(context, cutoff, recovery);
+    }
+
+    private static UploadRecoverySchedulerAdapter recoveryScheduler(
+        ConfigurableApplicationContext context,
+        Instant cutoff,
+        RecoverUploadJobUseCase recovery
+    ) {
+        return new UploadRecoverySchedulerAdapter(
+            new RecheckUploadJobsService(
+                recovery,
+                context.getBean(UploadRecoveryCheckpointPort.class),
+                Clock.fixed(cutoff.plusSeconds(60), ZoneOffset.ofHours(9)),
+                Duration.ofMinutes(1),
+                1
+            )
+        );
+    }
+
+    private static UploadJob scheduledCandidate(UUID id, String key, Instant timestamp, String checksum) {
+        return new UploadJob(
+            id,
+            key,
+            UUID.randomUUID(),
+            MediaUsage.PET_PROFILE,
+            timestamp,
+            timestamp,
+            key,
+            "image/png",
+            (long) PNG.length,
+            checksum
+        );
+    }
+
+    private static void assertRecoveryCheckpoint(
+        UploadRecoveryCheckpoint checkpoint,
+        long version,
+        Instant cutoff,
+        UUID jobId
+    ) {
+        assertEquals(version, checkpoint.getVersion());
+        assertEquals(cutoff, checkpoint.getCutoff());
+        if (jobId == null) {
+            assertNull(checkpoint.getCursor());
+        } else {
+            assertNotNull(checkpoint.getCursor());
+            assertEquals(cutoff, checkpoint.getCursor().getUpdatedAt());
+            assertEquals(jobId, checkpoint.getCursor().getJobId());
         }
     }
 

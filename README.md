@@ -163,13 +163,24 @@ JPEG, PNG, WebP 및 게시글용 MP4의 기본 식별 정보와 실제 읽은 �
 
 `RecoverUploadJobUseCase.recoverPreparedUploadJobs(GetPreparedUploadJobsRequestDto)`는 기준 시각 이하의 `PREPARED` 기록을 수정 시각과 작업 UUID의 DB 바이트 순서로 한 페이지 처리합니다. 페이지 크기는 1~100입니다. 다음 페이지에는 같은 기준 시각과 결과의 `getNextCursor()`를 전달하고, 빈 페이지에서 순회를 마칩니다. 순회 중 새로 기록됐거나 변경됐거나 아직 보류인 작업은 다음 순회에서 다시 확인합니다.
 
-자동 재검사와 장기 보류 대응은 만료 정리 단계에서 다룹니다. S3Mock과 로컬 서비스 HTTP는 격리 환경의 검사 범위입니다. 실제 AWS 및 Auth·Gateway 경유 연동은 별도로 확인합니다.
+### 업로드 자동 재검사
+
+스케줄러는 기본 비활성화입니다. 아래 V7을 수동 적용한 뒤 미디어 인스턴스 한 곳에서 `MEDIA_UPLOAD_RECOVERY_ENABLED=true`로 활성화합니다. 중지할 때는 `false`로 바꾸고 재시작합니다. V7 테이블에 저장된 검사 위치는 재활성화할 때 재사용합니다.
+
+| 환경 변수 | 기본값 | 동작 |
+| --- | --- | --- |
+| `MEDIA_UPLOAD_RECOVERY_ENABLED` | `false` | 자동 재검사 활성화 |
+| `MEDIA_UPLOAD_RECOVERY_FIXED_DELAY` | `1m` | 한 번의 실행이 끝난 뒤 다음 실행까지 대기하는 시간. 최소 `1ms` |
+| `MEDIA_UPLOAD_RECOVERY_PAGE_SIZE` | `20` | 한 번에 읽는 후보 수. 허용 범위는 1~100 |
+| `MEDIA_UPLOAD_RECOVERY_GRACE_PERIOD` | `1m` | `0ms` 이상. 새 순회는 시작 시각에서 이 시간을 뺀 기준 시각 이하의 작업을 확인합니다. 활성화한 서비스가 시작될 때 계산한 UTC 기준 시각은 MySQL `DATETIME(6)` 범위에 있어야 합니다. |
+
+자동 재검사는 S3 객체를 관찰해 확인된 작업의 내부 완료만 기록합니다. 사용자는 동일한 `Idempotency-Key`로 업로드를 재시도해 공개 미디어 ID를 받습니다. 페이지 조회에 실패하면 같은 위치에서 다시 시작하고, 개별 객체가 보류된 경우에는 다음 순회에서 다시 확인합니다. 실제 AWS 및 팀 Auth·Gateway 경유 연동은 별도로 확인합니다.
 
 내부 읽기 포트는 객체 키로 S3 파일을 스트림으로 반환합니다. 호출자는 읽기 완료·중단·실패 시 스트림을 닫아야 하며, 완료 전 닫으면 남은 다운로드를 중단합니다. 요청 중 객체 부재와 저장소 장애는 구분하고, 스트림을 받은 뒤 읽기 오류는 IOException으로 전달합니다. 공개 파일 HTTP 경로는 공통 접근 판정 후 이 스트림을 엽니다.
 
 ## MySQL 마이그레이션
 
-마이그레이션은 수동입니다. 빈 DB에서는 V1부터 V6까지 순서대로 적용하고 기존 DB에서는 아직 적용하지 않은 마이그레이션을 순서대로 적용합니다. 저장소 루트에서 MySQL 클라이언트를 실행하고 대상 DB를 선택한 뒤 필요한 줄을 입력합니다.
+마이그레이션은 수동입니다. 빈 DB에서는 V1부터 V7까지 순서대로 적용하고 기존 DB에서는 아직 적용하지 않은 마이그레이션을 순서대로 적용합니다. 저장소 루트에서 MySQL 클라이언트를 실행하고 대상 DB를 선택한 뒤 필요한 줄을 입력합니다.
 
 ```sql
 source src/main/resources/db/migration/V1__create_upload_job.sql;
@@ -210,5 +221,13 @@ SHOW CREATE TABLE media;
 ```
 
 V6는 신규 테이블과 제약이 누락된 기존 테이블에 바이너리 비교 CHECK를 추가합니다. 공통 원본의 네 값 IN 조건은 같은 이름의 바이너리 비교 조건으로 교체하며, 이미 같은 바이너리 비교를 수행하는 CHECK는 보존합니다. 위 `SHOW CREATE TABLE` 결과에서 `chk_attachment_target`이 바이너리로 변환한 대상 값과 네 대문자 값을 비교하고 `NOT ENFORCED` 표시가 없는지 확인합니다. `uk_attachment_media`가 `media_id` 한 컬럼의 UNIQUE이고 `media.abandoned_at`이 NULL을 허용하는 DATETIME(6)이면 신버전을 시작합니다. 격리 DB에서는 위 `mysqlTest --rerun`으로 마이그레이션과 연결·포기 경쟁을 검사합니다.
+
+자동 재검사를 활성화하기 전에 V7을 적용하고 `id = 1`인 체크포인트 행이 있는지 확인합니다. 최초 적용 직후에는 `version`이 `0`이고 기준 시각과 커서가 `NULL`입니다. 이전 버전으로 롤백할 때 체크포인트 테이블은 보존할 수 있습니다.
+
+```sql
+source src/main/resources/db/migration/V7__upload_recovery_checkpoint.sql;
+SELECT id, version, cutoff_at, cursor_updated_at, cursor_job_uuid
+FROM upload_recovery_checkpoint WHERE id = 1;
+```
 
 V1에서 생성한 행은 파일명·MIME·크기가 모두 NULL입니다. V4 이전 행의 SHA-256도 NULL입니다. 시간은 UTC 기준이며 마이크로초 정밀도를 사용합니다.

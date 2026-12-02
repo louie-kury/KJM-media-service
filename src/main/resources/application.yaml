@@ -25,6 +25,11 @@ media:
     bucket: ${AWS_S3_BUCKET}
     region: ${AWS_REGION}
     prefix: ${AWS_S3_PREFIX:}
+  upload-recovery:
+    enabled: ${MEDIA_UPLOAD_RECOVERY_ENABLED:false}
+    fixed-delay: ${MEDIA_UPLOAD_RECOVERY_FIXED_DELAY:1m}
+    page-size: ${MEDIA_UPLOAD_RECOVERY_PAGE_SIZE:20}
+    grace-period: ${MEDIA_UPLOAD_RECOVERY_GRACE_PERIOD:1m}
 
 springdoc:
   api-docs:
