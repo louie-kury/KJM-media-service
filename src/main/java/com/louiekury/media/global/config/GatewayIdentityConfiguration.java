@@ -1,0 +1,28 @@
+package com.louiekury.media.global.config;
+
+import com.louiekury.media.global.adapter.in.web.security.GatewayIdentityFilter;
+import com.louiekury.media.global.adapter.in.web.security.GatewayIdentityVerifier;
+import jakarta.servlet.DispatcherType;
+import java.time.Clock;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+
+@Configuration(proxyBeanMethods = false)
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+class GatewayIdentityConfiguration {
+    @Bean
+    FilterRegistrationBean<GatewayIdentityFilter> gatewayIdentityFilter(
+        @Value("${media.security.internal-token-secret:}") String encodedSecret
+    ) {
+        var verifier = new GatewayIdentityVerifier(encodedSecret, Clock.systemUTC());
+        var registration = new FilterRegistrationBean<>(new GatewayIdentityFilter(verifier));
+        registration.addUrlPatterns(GatewayIdentityFilter.UPLOAD_PATH);
+        registration.setDispatcherTypes(DispatcherType.REQUEST);
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 20);
+        return registration;
+    }
+}

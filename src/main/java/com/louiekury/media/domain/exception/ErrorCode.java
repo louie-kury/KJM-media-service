@@ -17,6 +17,8 @@ public enum ErrorCode {
     VALIDATION_READ_ERROR("Could not read the input"),
     VALIDATION_WRITE_ERROR("Could not stage the validated data"),
     UPLOAD_JOB_ID_CONFLICT("Upload job ID already exists"),
+    UPLOAD_REQUEST_KEY_EXISTS("An upload request already uses this key"),
+    IDEMPOTENCY_CONFLICT("The idempotency key was used for a different request"),
     UPLOAD_OBJECT_KEY_CONFLICT("Upload job object key already exists"),
     UPLOAD_JOB_WRITE_FAILED("Could not save the upload job"),
     UPLOAD_JOB_COMMIT_OUTCOME_UNKNOWN("Upload job commit outcome is unknown"),
@@ -27,6 +29,7 @@ public enum ErrorCode {
     STORAGE_KEY_CONFLICT("Object already exists"),
     STORAGE_CONCURRENT_CONFLICT("Concurrent object write conflict"),
     STORAGE_REJECTED("Object storage rejected the request"),
+    STORAGE_UNAVAILABLE("Upload storage or completion is temporarily unavailable"),
     STORAGE_OUTCOME_UNKNOWN("Object storage outcome is unknown"),
     STORED_CLEANUP_FAILED("Object stored but temporary file cleanup failed"),
     PREPARED_UPLOAD_FAILED("Prepared upload failed");

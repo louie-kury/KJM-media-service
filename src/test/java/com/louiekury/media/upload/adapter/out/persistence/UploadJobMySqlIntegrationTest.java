@@ -7,6 +7,8 @@ import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.adapter.out.file.LocalTemporaryMediaFileAdapter;
+import com.louiekury.media.storage.application.StorageException;
+import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
 import com.louiekury.media.storage.application.model.ObservedObject;
 import com.louiekury.media.upload.application.PreparedUploadException;
@@ -21,6 +23,8 @@ import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobService;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
+import com.louiekury.media.upload.application.uploadmedia.UploadMediaCommand;
+import com.louiekury.media.upload.application.uploadmedia.UploadMediaUseCase;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
@@ -59,12 +63,17 @@ import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.support.EncodedResource;
+import org.springframework.jdbc.datasource.init.ScriptStatementFailedException;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.S3ClientBuilder;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -80,7 +89,159 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /** Run explicitly against an isolated, empty test database; never against application data. */
 class UploadJobMySqlIntegrationTest {
     private static final String COMPLETION_MIGRATION = "V4__complete_upload_job.sql";
+    private static final String PUBLICATION_MIGRATION = "V5__publish_media.sql";
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 1, 2};
+
+    @Test
+    @DisplayName("V5는 기존 미디어와 첨부를 보존하고 중간 적용 상태와 재실행을 처리한다")
+    void migratesLegacyMediaWithAttachments() throws Exception {
+        for (boolean partiallyApplied : List.of(false, true)) {
+            withLegacyMedia(connection -> {
+                if (partiallyApplied) {
+                    applyFixture(connection, "partial_v5_upload_job.sql");
+                }
+                applyMigrations(connection, PUBLICATION_MIGRATION);
+                assertMigratedLegacyMedia(connection);
+                assertStoresFourByteFileName(connection);
+                applyMigrations(connection, PUBLICATION_MIGRATION);
+                assertMigratedLegacyMedia(connection);
+            });
+        }
+    }
+
+    private static void assertStoresFourByteFileName(Connection connection) throws SQLException {
+        assertEquals(1, insertUploadJobWithStatus(connection, "COMPLETED"));
+        String fileName = "🐕.png";
+        String mediaUuid = UUID.randomUUID().toString();
+        try (var insert = connection.prepareStatement("""
+                INSERT INTO media (uuid, uploader_uuid, upload_job_uuid, object_key, media_usage, file_name,
+                                   content_type, file_size, created_at, updated_at)
+                SELECT ?, BIN_TO_UUID(uploader_uuid), job_uuid, object_key, media_usage, ?,
+                       content_type, file_size, created_at, updated_at
+                FROM upload_job WHERE object_key = 'COMPLETED'
+                """)) {
+            insert.setString(1, mediaUuid);
+            insert.setString(2, fileName);
+            assertEquals(1, insert.executeUpdate());
+        }
+        try (var select = connection.prepareStatement("SELECT file_name FROM media WHERE uuid = ?")) {
+            select.setString(1, mediaUuid);
+            try (var rows = select.executeQuery()) {
+                assertTrue(rows.next());
+                assertEquals(fileName, rows.getString("file_name"));
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("바이트 수나 크기 제약에 맞지 않는 과거 행은 V5가 기존 데이터를 바꾸기 전에 거부한다")
+    void rejectsIncompatibleLegacyMediaBeforeAlteringEitherTable() throws Exception {
+        withLegacyMedia(connection -> {
+            try (var sql = connection.createStatement()) {
+                sql
+                    .executeUpdate(
+                        "UPDATE media SET object_key = REPEAT(CONVERT(0xF09F9095 USING utf8mb4), 300) WHERE id = 41"
+                    );
+                assertLegacyInputRemainsAfterRejectedMigration(connection, "🐕".repeat(300), 11);
+                sql.executeUpdate("UPDATE media SET object_key = '이전/파일.png', file_size = 0 WHERE id = 41");
+                assertLegacyInputRemainsAfterRejectedMigration(connection, "이전/파일.png", 0);
+            }
+        });
+    }
+
+    private static void assertLegacyInputRemainsAfterRejectedMigration(
+        Connection connection,
+        String expectedKey,
+        long expectedSize
+    ) throws SQLException {
+        assertThrows(ScriptStatementFailedException.class, () -> applyMigrations(connection, PUBLICATION_MIGRATION));
+        try (var sql = connection.createStatement(); var rows = sql.executeQuery("""
+                SELECT m.object_key, m.file_size, a.media_id
+                FROM media m JOIN media_attachment a ON a.media_id = m.id
+                WHERE m.id = 41
+                """)) {
+            assertTrue(rows.next());
+            assertEquals(expectedKey, rows.getString("object_key"));
+            assertEquals(expectedSize, rows.getLong("file_size"));
+            assertEquals(41L, rows.getLong("media_id"));
+        }
+        try (var sql = connection.createStatement(); var rows = sql.executeQuery("""
+                SELECT COUNT(*)
+                FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND (
+                    (table_name = 'upload_job' AND column_name IN ('idempotency_key', 'storage_rejected'))
+                    OR (table_name = 'media' AND column_name IN ('upload_job_uuid', 'media_usage'))
+                )
+                """)) {
+            assertTrue(rows.next());
+            assertEquals(0, rows.getInt(1));
+        }
+    }
+
+    private static void withLegacyMedia(LegacyMediaCheck check) throws Exception {
+        String url = required("MEDIA_TEST_JDBC_URL");
+        String user = required("MEDIA_TEST_DB_USER");
+        String password = required("MEDIA_TEST_DB_PASSWORD");
+        var server = new TestDataSource(url, user, password, null);
+        String schema = "media_test_" + UUID.randomUUID().toString().replace("-", "");
+        try (var connection = server.getConnection(); var sql = connection.createStatement()) {
+            sql.execute("CREATE DATABASE `" + schema + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
+        }
+        try {
+            var isolated = new TestDataSource(url, user, password, schema);
+            applyMigrations(
+                isolated,
+                "V1__create_upload_job.sql",
+                "V2__add_upload_job_metadata.sql",
+                "V3__index_upload_job_candidates.sql",
+                COMPLETION_MIGRATION
+            );
+            try (var connection = isolated.getConnection()) {
+                applyFixture(connection, "legacy_media.sql");
+                check.verify(connection);
+            }
+        } finally {
+            try (var connection = server.getConnection(); var sql = connection.createStatement()) {
+                sql.execute("DROP DATABASE `" + schema + "`");
+            }
+        }
+    }
+
+    private static void applyFixture(Connection connection, String file) {
+        var resource = new EncodedResource(new ClassPathResource("db/fixture/" + file), StandardCharsets.UTF_8);
+        ScriptUtils.executeSqlScript(connection, resource);
+    }
+
+    @FunctionalInterface
+    private interface LegacyMediaCheck {
+        void verify(Connection connection) throws Exception;
+    }
+
+    private static void assertMigratedLegacyMedia(Connection connection) throws SQLException {
+        try (var sql = connection.createStatement(); var rows = sql.executeQuery("""
+                SELECT m.id, m.uuid, m.file_name, m.object_key, m.upload_job_uuid, m.media_usage,
+                       a.id AS attachment_id, a.media_id
+                FROM media m JOIN media_attachment a ON a.media_id = m.id
+                """)) {
+            assertTrue(rows.next());
+            assertEquals(41L, rows.getLong("id"));
+            assertEquals("00000000-0000-0000-0000-000000000041", rows.getString("uuid"));
+            assertEquals("이전.png", rows.getString("file_name"));
+            assertArrayEquals("이전/파일.png".getBytes(StandardCharsets.UTF_8), rows.getBytes("object_key"));
+            assertNull(rows.getBytes("upload_job_uuid"));
+            assertNull(rows.getString("media_usage"));
+            assertEquals(51L, rows.getLong("attachment_id"));
+            assertEquals(41L, rows.getLong("media_id"));
+            assertFalse(rows.next());
+        }
+        try (var sql = connection.createStatement()) {
+            SQLException failure = assertThrows(
+                SQLException.class,
+                () -> sql.executeUpdate("DELETE FROM media WHERE id = 41")
+            );
+            assertEquals(1451, failure.getErrorCode());
+        }
+    }
 
     @Test
     @DisplayName("대소문자를 구분하지 않는 MySQL에서도 대문자 작업 상태만 저장한다")
@@ -189,7 +350,8 @@ class UploadJobMySqlIntegrationTest {
                 assertNotNull(migration);
                 statement.execute(new String(migration.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
             }
-            applyMigrations(isolated, COMPLETION_MIGRATION);
+            applyMigrations(isolated, COMPLETION_MIGRATION, PUBLICATION_MIGRATION);
+            applyMigrations(isolated, PUBLICATION_MIGRATION);
             try (var connection = isolated.getConnection(); var statement = connection.createStatement()) {
                 var invalid = assertThrows(
                     SQLException.class,
@@ -359,18 +521,14 @@ class UploadJobMySqlIntegrationTest {
             try (Connection connection = DriverManager.getConnection(koreanUrl, user, password);
                 Statement sql = connection.createStatement()) {
                 assertEquals("ko_KR", sessionLocale(sql));
-                for (String migration : List
-                    .of(
-                        "V1__create_upload_job.sql",
-                        "V2__add_upload_job_metadata.sql",
-                        "V3__index_upload_job_candidates.sql",
-                        COMPLETION_MIGRATION
-                    )) {
-                    try (var in = getClass().getResourceAsStream("/db/migration/" + migration)) {
-                        assertNotNull(in);
-                        sql.execute(new String(in.readAllBytes(), StandardCharsets.UTF_8));
-                    }
-                }
+                applyMigrations(
+                    connection,
+                    "V1__create_upload_job.sql",
+                    "V2__add_upload_job_metadata.sql",
+                    "V3__index_upload_job_candidates.sql",
+                    COMPLETION_MIGRATION,
+                    PUBLICATION_MIGRATION
+                );
             }
             try (var context = new SpringApplicationBuilder(MediaApplication.class)
                 .web(WebApplicationType.NONE)
@@ -467,26 +625,30 @@ class UploadJobMySqlIntegrationTest {
             .region(Region.US_EAST_1)
             .forcePathStyle(true)
             .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")));
-        try (var client = builder.build(); var storage = new S3MediaObjectStorageAdapter(builder, bucket)) {
+        try (var client = builder.build(); var storage = new ObservedPublicationStorage(builder, bucket)) {
             client.createBucket(req -> req.bucket(bucket));
             try {
                 try (var connection = server.getConnection(); var sql = connection.createStatement()) {
                     sql.execute("CREATE DATABASE `" + schema + "`");
                 }
                 try {
+                    var isolated = new TestDataSource(url, user, password, schema);
+                    var probe = new UploadJobMySqlWriteProbe(isolated);
                     applyMigrations(
-                        new TestDataSource(url, user, password, schema),
+                        isolated,
                         "V1__create_upload_job.sql",
                         "V2__add_upload_job_metadata.sql",
                         "V3__index_upload_job_candidates.sql",
-                        COMPLETION_MIGRATION
+                        COMPLETION_MIGRATION,
+                        PUBLICATION_MIGRATION
                     );
                     try (var context = new SpringApplicationBuilder(MediaApplication.class)
                         .initializers(
                             ctx -> ctx
                                 .addBeanFactoryPostProcessor(
                                     beans -> beans.registerSingleton("s3MediaObjectStorage", storage)
-                                )
+                                ),
+                            ctx -> ctx.getBeanFactory().registerSingleton("dataSource", probe)
                         )
                         .web(WebApplicationType.NONE)
                         .run(
@@ -498,6 +660,9 @@ class UploadJobMySqlIntegrationTest {
                             "--media.s3.region=us-east-1"
                         )) {
                         verifyCombinedUpload(context, storage, client, bucket, directory);
+                        verifyPublishedUpload(context, storage, client, bucket);
+                        verifyPublicationRetryAfterStorageFailure(context, storage);
+                        verifyPublicationCommitReplyLoss(context, storage, probe);
                     }
                 } finally {
                     try (var connection = server.getConnection(); var sql = connection.createStatement()) {
@@ -565,6 +730,163 @@ class UploadJobMySqlIntegrationTest {
             assertEquals("PREPARED", jobs.findById(pending.getJobId()).orElseThrow().getStatus());
         }
         System.out.println("Combined MySQL/S3Mock checksum evidence: " + recovered.getStatus());
+    }
+
+    private static void verifyPublishedUpload(
+        ConfigurableApplicationContext context,
+        ObservedPublicationStorage storage,
+        S3Client client,
+        String bucket
+    ) throws Exception {
+        var upload = context.getBean(UploadMediaUseCase.class);
+        UUID uploader = UUID.randomUUID();
+        int before = client.listObjectsV2(request -> request.bucket(bucket)).contents().size();
+        int beforeAttempts = storage.putAttempts.get();
+        var first = upload.uploadMedia(publicUpload(uploader, "receipt.png", "repeatable-request"));
+        var repeated = upload.uploadMedia(publicUpload(uploader, "receipt.png", "repeatable-request"));
+        assertEquals(first.getMediaId(), repeated.getMediaId());
+        assertEquals("receipt.png", repeated.getFileName());
+        assertEquals("image/png", repeated.getContentType());
+        assertEquals(PNG.length, repeated.getFileSizeBytes());
+        assertEquals(MediaUsage.PET_PROFILE, repeated.getUsage());
+        assertEquals(first.getCreatedAt(), repeated.getCreatedAt());
+        var conflict = assertThrows(
+            BusinessException.class,
+            () -> upload.uploadMedia(publicUpload(uploader, "other.png", "repeatable-request"))
+        );
+        assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT, conflict.getErrorCode());
+        assertEquals(beforeAttempts + 1, storage.putAttempts.get());
+        assertEquals(before + 1, client.listObjectsV2(request -> request.bucket(bucket)).contents().size());
+        try (Connection db = context.getBean(DataSource.class).getConnection();
+            Statement query = db.createStatement();
+            ResultSet rows = query.executeQuery("SELECT COUNT(*) FROM media")) {
+            assertTrue(rows.next());
+            assertEquals(1, rows.getInt(1));
+        }
+
+        var distinctKey = upload.uploadMedia(publicUpload(uploader, "receipt.png", "REPEATABLE-REQUEST"));
+        var distinctOwner = upload.uploadMedia(publicUpload(UUID.randomUUID(), "receipt.png", "repeatable-request"));
+        assertFalse(first.getMediaId().equals(distinctKey.getMediaId()));
+        assertFalse(first.getMediaId().equals(distinctOwner.getMediaId()));
+        assertEquals(before + 3, client.listObjectsV2(request -> request.bucket(bucket)).contents().size());
+
+        var barrier = new CyclicBarrier(2);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var one = pool.submit(() -> attemptConcurrentPublication(upload, uploader, barrier));
+            var two = pool.submit(() -> attemptConcurrentPublication(upload, uploader, barrier));
+            UUID oneId = one.get(10, TimeUnit.SECONDS);
+            UUID twoId = two.get(10, TimeUnit.SECONDS);
+            UUID replayId = upload.uploadMedia(publicUpload(uploader, "receipt.png", "shared-retry")).getMediaId();
+            assertTrue(oneId != null || twoId != null);
+            if (oneId != null) {
+                assertEquals(replayId, oneId);
+            }
+            if (twoId != null) {
+                assertEquals(replayId, twoId);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(before + 4, client.listObjectsV2(request -> request.bucket(bucket)).contents().size());
+        assertEquals(beforeAttempts + 4, storage.putAttempts.get());
+    }
+
+    private static UUID attemptConcurrentPublication(UploadMediaUseCase upload, UUID uploader, CyclicBarrier barrier)
+        throws Exception {
+        barrier.await(5, TimeUnit.SECONDS);
+        try {
+            return upload.uploadMedia(publicUpload(uploader, "receipt.png", "shared-retry")).getMediaId();
+        } catch (BusinessException pending) {
+            assertEquals(ErrorCode.STORAGE_UNAVAILABLE, pending.getErrorCode());
+            return null;
+        }
+    }
+
+    private static void verifyPublicationRetryAfterStorageFailure(
+        ConfigurableApplicationContext context,
+        ObservedPublicationStorage storage
+    ) {
+        assertStorageFailureDoesNotRepeatPut(
+            context.getBean(UploadMediaUseCase.class),
+            storage,
+            StorageFailure.STORAGE_REJECTED,
+            ErrorCode.STORAGE_REJECTED
+        );
+        assertStorageFailureDoesNotRepeatPut(
+            context.getBean(UploadMediaUseCase.class),
+            storage,
+            StorageFailure.STORAGE_OUTCOME_UNKNOWN,
+            ErrorCode.STORAGE_UNAVAILABLE
+        );
+    }
+
+    private static void verifyPublicationCommitReplyLoss(
+        ConfigurableApplicationContext context,
+        ObservedPublicationStorage storage,
+        UploadJobMySqlWriteProbe probe
+    ) {
+        var upload = context.getBean(UploadMediaUseCase.class);
+        UUID uploader = UUID.randomUUID();
+        int before = storage.putAttempts.get();
+        probe.losePublicationCommitReply.set(true);
+        try {
+            UUID published = upload.uploadMedia(publicUpload(uploader, "commit.png", "commit-reply-lost")).getMediaId();
+            assertFalse(probe.losePublicationCommitReply.get(), "공개 행 커밋 응답 유실을 실행해야 합니다");
+            assertEquals(
+                published,
+                upload.uploadMedia(publicUpload(uploader, "commit.png", "commit-reply-lost")).getMediaId()
+            );
+            assertEquals(before + 1, storage.putAttempts.get());
+        } finally {
+            probe.losePublicationCommitReply.set(false);
+        }
+    }
+
+    private static void assertStorageFailureDoesNotRepeatPut(
+        UploadMediaUseCase upload,
+        ObservedPublicationStorage storage,
+        StorageFailure injection,
+        ErrorCode expected
+    ) {
+        UUID uploader = UUID.randomUUID();
+        int attemptsBefore = storage.putAttempts.get();
+        storage.nextFailure.set(injection);
+        assertEquals(
+            expected,
+            assertThrows(BusinessException.class, () -> upload.uploadMedia(publicUpload(uploader, "file.png", "key")))
+                .getErrorCode()
+        );
+        assertEquals(
+            expected,
+            assertThrows(BusinessException.class, () -> upload.uploadMedia(publicUpload(uploader, "file.png", "key")))
+                .getErrorCode()
+        );
+        assertEquals(attemptsBefore + 1, storage.putAttempts.get());
+    }
+
+    private static final class ObservedPublicationStorage extends S3MediaObjectStorageAdapter {
+        private final AtomicInteger putAttempts = new AtomicInteger();
+        private final AtomicReference<StorageFailure> nextFailure = new AtomicReference<>();
+
+        ObservedPublicationStorage(S3ClientBuilder builder, String bucket) {
+            super(builder, bucket);
+        }
+
+        @Override
+        public void createMediaObject(String key, Path file, MediaType type, long size, String checksum) {
+            putAttempts.incrementAndGet();
+            StorageFailure failure = nextFailure.getAndSet(null);
+            if (failure != null) {
+                throw new StorageException(failure, key);
+            }
+            super.createMediaObject(key, file, type, size, checksum);
+        }
+    }
+
+    private static UploadMediaCommand publicUpload(UUID uploader, String fileName, String idempotencyKey) {
+        return UploadMediaCommand
+            .of(uploader, MediaUsage.PET_PROFILE, fileName, "image/png", new ByteArrayInputStream(PNG), idempotencyKey);
     }
 
     private static void assertConflictWhenRollbackAlsoFails(
@@ -852,14 +1174,16 @@ class UploadJobMySqlIntegrationTest {
         }
     }
 
-    private void applyMigrations(DataSource dataSource, String... files) throws Exception {
-        try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
-            for (String file : files) {
-                try (var in = getClass().getResourceAsStream("/db/migration/" + file)) {
-                    assertNotNull(in);
-                    statement.execute(new String(in.readAllBytes(), StandardCharsets.UTF_8));
-                }
-            }
+    private static void applyMigrations(DataSource dataSource, String... files) throws SQLException {
+        try (var connection = dataSource.getConnection()) {
+            applyMigrations(connection, files);
+        }
+    }
+
+    private static void applyMigrations(Connection connection, String... files) {
+        for (String file : files) {
+            var resource = new EncodedResource(new ClassPathResource("db/migration/" + file), StandardCharsets.UTF_8);
+            ScriptUtils.executeSqlScript(connection, resource);
         }
     }
 

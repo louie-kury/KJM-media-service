@@ -191,11 +191,14 @@ public class S3MediaObjectStorageAdapter
             client.putObject(request, RequestBody.fromFile(file));
         } catch (S3Exception error) {
             int status = error.statusCode();
+            String code = error.awsErrorDetails() == null ? null : error.awsErrorDetails().errorCode();
+            boolean requestTimedOut = status == 408 || "RequestTimeout".equals(code)
+                || "RequestTimeoutException".equals(code);
             StorageFailure failure = status == 412
                 ? StorageFailure.KEY_CONFLICT
                 : status == 409
                     ? StorageFailure.STORAGE_CONCURRENT_CONFLICT
-                    : (status >= 400 && status < 500 && status != 408)
+                    : (status >= 400 && status < 500 && !requestTimedOut)
                         ? StorageFailure.STORAGE_REJECTED
                         : StorageFailure.STORAGE_OUTCOME_UNKNOWN;
             throw new StorageException(failure, key, error);

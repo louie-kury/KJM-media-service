@@ -25,6 +25,7 @@ final class UploadJobMySqlWriteProbe extends DelegatingDataSource {
     volatile CyclicBarrier insertBarrier;
     volatile Runnable beforeCompletionCommit;
     final AtomicBoolean loseCompletionCommitReply = new AtomicBoolean();
+    final AtomicBoolean losePublicationCommitReply = new AtomicBoolean();
 
     UploadJobMySqlWriteProbe(DataSource delegate) {
         super(delegate);
@@ -34,11 +35,19 @@ final class UploadJobMySqlWriteProbe extends DelegatingDataSource {
     public Connection getConnection() throws SQLException {
         Connection connection = super.getConnection();
         var completionUpdated = new AtomicBoolean();
+        var publicationInserted = new AtomicBoolean();
         return (Connection) Proxy
             .newProxyInstance(
                 Connection.class.getClassLoader(),
                 new Class<?>[]{Connection.class},
                 (proxy, method, args) -> {
+                    if (method.getName().equals("commit") && publicationInserted.getAndSet(false)) {
+                        connection.commit();
+                        if (losePublicationCommitReply.getAndSet(false)) {
+                            throw new SQLRecoverableException("test publication commit reply lost", "08007");
+                        }
+                        return null;
+                    }
                     if (completionUpdated.get() && method.getName().equals("commit")) {
                         var gate = beforeCompletionCommit;
                         if (gate != null) {
@@ -73,7 +82,10 @@ final class UploadJobMySqlWriteProbe extends DelegatingDataSource {
                         }
                         if ((beforeCompletionCommit != null || loseCompletionCommitReply.get())
                             && sql.startsWith("update upload_job")) {
-                            return observeCompletion(statement, completionUpdated);
+                            return markOnSingleWrite(statement, completionUpdated);
+                        }
+                        if (losePublicationCommitReply.get() && sql.startsWith("insert into media")) {
+                            return markOnSingleWrite(statement, publicationInserted);
                         }
                     }
                     return result;
@@ -81,7 +93,7 @@ final class UploadJobMySqlWriteProbe extends DelegatingDataSource {
             );
     }
 
-    private PreparedStatement observeCompletion(PreparedStatement statement, AtomicBoolean completionUpdated) {
+    private PreparedStatement markOnSingleWrite(PreparedStatement statement, AtomicBoolean writeObserved) {
         return (PreparedStatement) Proxy
             .newProxyInstance(
                 PreparedStatement.class.getClassLoader(),
@@ -89,7 +101,7 @@ final class UploadJobMySqlWriteProbe extends DelegatingDataSource {
                 (proxy, method, args) -> {
                     Object result = invoke(statement, method, args);
                     if (method.getName().equals("executeUpdate") && Integer.valueOf(1).equals(result)) {
-                        completionUpdated.set(true);
+                        writeObserved.set(true);
                     }
                     return result;
                 }

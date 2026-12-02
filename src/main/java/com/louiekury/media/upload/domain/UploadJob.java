@@ -20,6 +20,8 @@ public class UploadJob {
     private final Long fileSizeBytes;
     private final String status;
     private final String checksumSha256;
+    private final String idempotencyKey;
+    private final boolean storageRejected;
 
     public UploadJob(
         UUID jobId,
@@ -86,6 +88,38 @@ public class UploadJob {
         String checksumSha256,
         String status
     ) {
+        this(
+            jobId,
+            objectKey,
+            uploaderId,
+            usage,
+            createdAt,
+            updatedAt,
+            fileName,
+            contentType,
+            fileSizeBytes,
+            checksumSha256,
+            status,
+            null,
+            false
+        );
+    }
+
+    public UploadJob(
+        UUID jobId,
+        String objectKey,
+        UUID uploaderId,
+        MediaUsage usage,
+        Instant createdAt,
+        Instant updatedAt,
+        String fileName,
+        String contentType,
+        Long fileSizeBytes,
+        String checksumSha256,
+        String status,
+        String idempotencyKey,
+        boolean storageRejected
+    ) {
         this.jobId = jobId;
         this.uploaderId = uploaderId;
         this.usage = usage;
@@ -97,6 +131,8 @@ public class UploadJob {
         this.fileSizeBytes = fileSizeBytes;
         this.checksumSha256 = checksumSha256;
         this.status = status;
+        this.idempotencyKey = idempotencyKey;
+        this.storageRejected = storageRejected;
     }
 
     public UUID getJobId() {
@@ -143,13 +179,26 @@ public class UploadJob {
         return checksumSha256;
     }
 
+    public String getIdempotencyKey() {
+        return idempotencyKey;
+    }
+
+    public boolean isStorageRejected() {
+        return storageRejected;
+    }
+
     public boolean isCompleted() {
         return COMPLETED.equals(status);
     }
 
     public boolean hasSamePreparation(UploadJob other) {
         return jobId.equals(other.jobId) && objectKey.equals(other.objectKey) && uploaderId.equals(other.uploaderId)
-            && usage == other.usage && createdAt.equals(other.createdAt) && Objects.equals(fileName, other.fileName)
+            && createdAt.equals(other.createdAt) && Objects.equals(idempotencyKey, other.idempotencyKey)
+            && hasSameContent(other);
+    }
+
+    public boolean hasSameContent(UploadJob other) {
+        return usage == other.usage && Objects.equals(fileName, other.fileName)
             && Objects.equals(contentType, other.contentType) && Objects.equals(fileSizeBytes, other.fileSizeBytes)
             && Objects.equals(checksumSha256, other.checksumSha256);
     }
@@ -162,7 +211,8 @@ public class UploadJob {
         if (!(other instanceof UploadJob job)) {
             return false;
         }
-        return hasSamePreparation(job) && updatedAt.equals(job.updatedAt) && status.equals(job.status);
+        return hasSamePreparation(job) && updatedAt.equals(job.updatedAt) && status.equals(job.status)
+            && storageRejected == job.storageRejected;
     }
 
     @Override
@@ -179,7 +229,9 @@ public class UploadJob {
                 contentType,
                 fileSizeBytes,
                 checksumSha256,
-                status
+                status,
+                idempotencyKey,
+                storageRejected
             );
     }
 }

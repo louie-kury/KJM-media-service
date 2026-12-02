@@ -77,6 +77,9 @@ tasks.named('check') { dependsOn checkJavaFileEncoding }
 
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework.security:spring-security-oauth2-jose'
+    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1'
     compileOnly 'org.projectlombok:lombok'
     annotationProcessor 'org.projectlombok:lombok'
     runtimeOnly 'com.mysql:mysql-connector-j'
@@ -111,6 +114,7 @@ tasks.register('s3MockTest', Test) {
     group = 'verification'
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.output + sourceSets.main.output + s3MockRuntime
+    systemProperty 'server.port', '0'
     useJUnitPlatform()
     include s3MockTests
 }
