@@ -440,7 +440,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     @Test
     @DisplayName("개발 OpenAPI에서 multipart 요청과 업로드·상세 조회의 응답 스키마를 유지한다")
     void usesPublishedDetailSchemaForUploadAndRead() throws Exception {
-        var response = send(HttpRequest.newBuilder(uploadUri.resolve("/v3/api-docs")));
+        var response = send(HttpRequest.newBuilder(uploadUri.resolve("/api/docs")));
         assertEquals(200, response.statusCode());
         var spec = JsonMapper.builder().build().readTree(response.body());
         var uploadBody = spec.at("/paths/~1api~1media/post/requestBody");

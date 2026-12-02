@@ -54,7 +54,7 @@ Gateway가 전달한 `X-Account-Id`와 `X-Internal-Token`은 각각 하나여야
 
 ### 개발용 Swagger UI 및 Gateway 검증
 
-`SPRING_PROFILES_ACTIVE=dev`로 실행하면 미디어 서버의 `/swagger-ui/index.html`과 `/v3/api-docs`를 열 수 있습니다. `MEDIA_GATEWAY_BASE_URL`에는 Gateway 주소를 지정합니다. 기본값은 `http://localhost:8080`이며 OpenAPI가 `/media-service` 접두사를 붙입니다. 미디어에 직접 연 UI에서 Gateway로 요청하려면 개발 환경의 교차 출처 허용 설정이 필요합니다. Gateway에서 Swagger UI를 집약하면 같은 출처로 요청할 수 있습니다.
+`SPRING_PROFILES_ACTIVE=dev`로 실행하면 미디어 서버에서 Swagger UI는 `/swagger-ui/index.html`, OpenAPI JSON은 `/api/docs`로 열 수 있습니다. `MEDIA_GATEWAY_BASE_URL`에는 Gateway 주소를 지정합니다. 기본값은 `http://localhost:8080`이며 OpenAPI가 `/media-service` 접두사를 붙입니다. 미디어에 직접 연 UI에서 Gateway로 요청하려면 개발 환경의 교차 출처 허용 설정이 필요합니다. Gateway에서 Swagger UI를 집약하면 미디어 문서를 `/media-service/api/docs`에서 불러오고 같은 출처로 API를 요청할 수 있습니다.
 
 미디어를 Eureka에 등록하지 않으려면 `MEDIA_EUREKA_ENABLED`를 생략하거나 `false`로 설정합니다. 이 변수를 빈 값으로 설정하면 기동에 실패합니다. `MEDIA_EUREKA_ENABLED=true`로 실행하면 `media-service`를 등록합니다. `EUREKA_SERVER_URL`의 기본값은 `http://localhost:8761/eureka/`이며 팀 환경에서는 Gateway가 조회하는 Eureka 주소를 주입합니다. 필요하면 `eureka.instance.hostname`을 지정하거나 `eureka.instance.prefer-ip-address=true`와 `eureka.instance.ip-address`로 IP를 지정해 Gateway가 접근할 수 있는 주소를 등록합니다. 등록한 주소와 포트는 Eureka의 `MEDIA-SERVICE` 항목에서 확인합니다.
 
