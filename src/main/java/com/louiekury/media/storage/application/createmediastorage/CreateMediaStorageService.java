@@ -5,13 +5,15 @@ import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.StoredCleanupException;
+import com.louiekury.media.storage.application.port.in.dto.CreateMediaStorageRequestDto;
+import com.louiekury.media.storage.application.port.in.dto.CreateMediaStorageResultDto;
 import com.louiekury.media.storage.application.port.out.CreateMediaObjectPort;
 import com.louiekury.media.storage.application.port.out.CreateTemporaryMediaFilePort;
 import com.louiekury.media.storage.application.port.out.DeleteTemporaryMediaFilePort;
 import com.louiekury.media.storage.application.port.out.GetTemporaryMediaFileOutputPort;
-import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationCommand;
-import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationResult;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationUseCase;
+import com.louiekury.media.validation.application.port.in.dto.CreateMediaValidationRequestDto;
+import com.louiekury.media.validation.application.port.in.dto.CreateMediaValidationResultDto;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Path;
@@ -39,16 +41,16 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
 
     /** 입력 스트림은 호출자가 닫습니다. */
     @Override
-    public CreateMediaStorageResult createMediaStorage(CreateMediaStorageCommand command) {
+    public CreateMediaStorageResultDto createMediaStorage(CreateMediaStorageRequestDto command) {
         return createMediaStorage(command, validated -> {
         });
     }
 
     /** 검사가 끝난 임시 파일을 전송합니다. beforePut이 실패하면 PUT을 건너뛰고 임시 파일을 정리합니다. */
     @Override
-    public CreateMediaStorageResult createMediaStorage(
-        CreateMediaStorageCommand command,
-        Consumer<CreateMediaStorageResult> beforePut
+    public CreateMediaStorageResultDto createMediaStorage(
+        CreateMediaStorageRequestDto command,
+        Consumer<CreateMediaStorageResultDto> beforePut
     ) {
         Objects.requireNonNull(beforePut);
         if (command == null) {
@@ -65,17 +67,17 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
         } catch (IOException error) {
             throw new StorageException(StorageFailure.TEMPORARY_FILE_ERROR, key, error);
         }
-        CreateMediaStorageResult result = null;
+        CreateMediaStorageResultDto result = null;
         RuntimeException failure = null;
         try {
-            CreateMediaValidationResult validated;
+            CreateMediaValidationResultDto validated;
             try (OutputStream output = new DigestOutputStream(
                 getTemporaryFileOutput.getTemporaryMediaFileOutput(file),
                 digest
             )) {
                 validated = validator
                     .createMediaValidation(
-                        CreateMediaValidationCommand
+                        CreateMediaValidationRequestDto
                             .of(
                                 command.getUsage(),
                                 command.getFileName(),
@@ -88,7 +90,7 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
                 throw new StorageException(StorageFailure.TEMPORARY_FILE_ERROR, key, error);
             }
             String checksum = Base64.getEncoder().encodeToString(digest.digest());
-            var prepared = CreateMediaStorageResult.of(key, validated.getType(), validated.getSizeBytes(), checksum);
+            var prepared = CreateMediaStorageResultDto.of(key, validated.getType(), validated.getSizeBytes(), checksum);
             beforePut.accept(prepared);
             storage.createMediaObject(key, file, prepared.getType(), prepared.getSizeBytes(), checksum);
             result = prepared;

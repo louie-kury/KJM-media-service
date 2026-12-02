@@ -1,4 +1,4 @@
-package com.louiekury.media.upload.application.createuploadjob;
+package com.louiekury.media.upload.application.port.in.dto;
 
 import com.louiekury.media.shared.MediaUsage;
 import java.time.Instant;
@@ -11,7 +11,7 @@ import lombok.RequiredArgsConstructor;
 @Getter
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 @Builder(access = AccessLevel.PRIVATE)
-public class CreateUploadJobCommand {
+public class CreateUploadJobRequestDto {
     private final UUID jobId;
     private final String objectKey;
     private final UUID uploaderId;
@@ -24,7 +24,7 @@ public class CreateUploadJobCommand {
     private final String checksumSha256;
     private final String idempotencyKey;
 
-    public static CreateUploadJobCommand of(
+    public static CreateUploadJobRequestDto of(
         UUID jobId,
         String objectKey,
         UUID uploaderId,
@@ -49,7 +49,7 @@ public class CreateUploadJobCommand {
         );
     }
 
-    public static CreateUploadJobCommand of(
+    public static CreateUploadJobRequestDto of(
         UUID jobId,
         String objectKey,
         UUID uploaderId,
@@ -76,7 +76,7 @@ public class CreateUploadJobCommand {
         );
     }
 
-    public static CreateUploadJobCommand of(
+    public static CreateUploadJobRequestDto of(
         UUID jobId,
         String objectKey,
         UUID uploaderId,

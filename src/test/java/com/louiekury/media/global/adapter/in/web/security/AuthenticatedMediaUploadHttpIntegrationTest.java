@@ -9,10 +9,10 @@ import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.port.out.GetMediaObjectPort;
 import com.louiekury.media.upload.application.model.MediaAccessEntry;
 import com.louiekury.media.upload.application.model.PostMediaAccess;
+import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
-import com.louiekury.media.upload.application.uploadmedia.UploadMediaCommand;
-import com.louiekury.media.upload.application.uploadmedia.UploadMediaResult;
 import com.louiekury.media.upload.application.uploadmedia.UploadMediaUseCase;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -60,7 +60,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 1, 2};
     private static final byte[] MP4 = {0, 0, 0, 20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0, 'i', 's', 'o',
             'm'};
-    private static final AtomicReference<UploadMediaCommand> FORWARDED = new AtomicReference<>();
+    private static final AtomicReference<UploadMediaRequestDto> FORWARDED = new AtomicReference<>();
     private static final AtomicReference<MediaAccessEntry> ENTRY = new AtomicReference<>();
     private static final AtomicReference<PostMediaAccess> ACCESS = new AtomicReference<>();
     private static final AtomicInteger OBJECT_READS = new AtomicInteger();
@@ -110,7 +110,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
             });
             var stub = new RootBeanDefinition(UploadMediaUseCase.class, () -> (UploadMediaUseCase) command -> {
                 FORWARDED.set(command);
-                return UploadMediaResult
+                return UploadMediaResultDto
                     .of(
                         MEDIA_ID,
                         command.getFileName(),
@@ -190,7 +190,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     }
 
     private static void publishEntry(boolean linked) {
-        var data = UploadMediaResult
+        var data = UploadMediaResultDto
             .of(
                 MEDIA_ID,
                 "photo.png",
@@ -268,7 +268,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     @Test
     @DisplayName("비공개 글은 인증된 열람자에게 제공하고 MP4 구간 요청에는 전체 파일을 반환한다")
     void servesWholePrivateVideoWhenRangeRequested() throws Exception {
-        var data = UploadMediaResult
+        var data = UploadMediaResultDto
             .of(
                 MEDIA_ID,
                 "clip.mp4",
@@ -345,7 +345,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     }
 
     private static void publishLargeFile() {
-        var detail = UploadMediaResult
+        var detail = UploadMediaResultDto
             .of(
                 MEDIA_ID,
                 "large.mp4",
@@ -438,11 +438,24 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     }
 
     @Test
-    @DisplayName("개발 OpenAPI에서 업로드와 상세 조회가 기존 응답 래퍼와 미디어 상세 스키마를 참조한다")
+    @DisplayName("개발 OpenAPI에서 multipart 요청과 업로드·상세 조회의 응답 스키마를 유지한다")
     void usesPublishedDetailSchemaForUploadAndRead() throws Exception {
         var response = send(HttpRequest.newBuilder(uploadUri.resolve("/v3/api-docs")));
         assertEquals(200, response.statusCode());
         var spec = JsonMapper.builder().build().readTree(response.body());
+        var uploadBody = spec.at("/paths/~1api~1media/post/requestBody");
+        assertTrue(uploadBody.path("required").asBoolean());
+        assertEquals(
+            "#/components/schemas/MediaUploadParts",
+            uploadBody.at("/content/multipart~1form-data/schema/$ref").asString()
+        );
+        var parts = spec.at("/components/schemas/MediaUploadParts");
+        var required = parts.path("required");
+        assertEquals(2, required.size());
+        assertTrue(
+            List.of(required.path(0).asString(), required.path(1).asString()).containsAll(List.of("file", "usage"))
+        );
+        assertEquals("binary", parts.at("/properties/file/format").asString());
         String wrapper = "#/components/schemas/ApiResponseMediaDetailResponse";
         for (String operation : List.of("/paths/~1api~1media/post", "/paths/~1api~1media~1{mediaId}/get")) {
             var responses = spec.at(operation).path("responses");

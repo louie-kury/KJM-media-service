@@ -1,19 +1,34 @@
 package com.louiekury.media.upload.adapter.in.web.mapper;
 
+import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.upload.adapter.in.web.vo.MediaDetailResponseVo;
 import com.louiekury.media.upload.application.port.in.dto.GetPublishedMediaResultDto;
-import com.louiekury.media.upload.application.uploadmedia.UploadMediaResult;
+import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
+import java.io.InputStream;
 import java.net.URI;
+import java.util.UUID;
 
 public final class MediaVoMapper {
     private MediaVoMapper() {
+    }
+
+    public static UploadMediaRequestDto toUploadMediaRequestDto(
+        UUID uploaderId,
+        MediaUsage usage,
+        String fileName,
+        String contentType,
+        InputStream input,
+        String idempotencyKey
+    ) {
+        return UploadMediaRequestDto.of(uploaderId, usage, fileName, contentType, input, idempotencyKey);
     }
 
     public static MediaDetailResponseVo toMediaDetailResponseVo(GetPublishedMediaResultDto result, URI location) {
         return toMediaDetailResponseVo(result.getDetail(), location);
     }
 
-    public static MediaDetailResponseVo toMediaDetailResponseVo(UploadMediaResult detail, URI location) {
+    public static MediaDetailResponseVo toMediaDetailResponseVo(UploadMediaResultDto detail, URI location) {
         return new MediaDetailResponseVo(
             detail.getMediaId(),
             detail.getFileName(),

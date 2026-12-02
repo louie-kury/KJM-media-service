@@ -4,6 +4,7 @@ import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
+import com.louiekury.media.validation.application.port.in.dto.CreateMediaValidationRequestDto;
 import com.louiekury.media.validation.application.service.MediaValidationException;
 import com.louiekury.media.validation.domain.ValidationFailure;
 import java.io.ByteArrayInputStream;
@@ -63,7 +64,7 @@ class CreateMediaValidationIntegrationTest {
             byte[] prefix = (byte[]) sample[2];
             long limit = (long) sample[3];
             for (long acceptedBytes : new long[]{limit - 1, limit}) {
-                var command = CreateMediaValidationCommand
+                var command = CreateMediaValidationRequestDto
                     .of(
                         MediaUsage.POST_ATTACHMENT,
                         name,
@@ -77,7 +78,7 @@ class CreateMediaValidationIntegrationTest {
                 MediaValidationException.class,
                 () -> service
                     .createMediaValidation(
-                        CreateMediaValidationCommand
+                        CreateMediaValidationRequestDto
                             .of(
                                 MediaUsage.POST_ATTACHMENT,
                                 name,
@@ -135,7 +136,7 @@ class CreateMediaValidationIntegrationTest {
         var out = new ByteArrayOutputStream();
         var result = service
             .createMediaValidation(
-                CreateMediaValidationCommand.of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", in, out)
+                CreateMediaValidationRequestDto.of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", in, out)
             );
         assertEquals(PNG.length, result.getSizeBytes());
         assertArrayEquals(PNG, out.toByteArray());
@@ -154,7 +155,7 @@ class CreateMediaValidationIntegrationTest {
             MediaValidationException.class,
             () -> service
                 .createMediaValidation(
-                    CreateMediaValidationCommand
+                    CreateMediaValidationRequestDto
                         .of(MediaUsage.POST_ATTACHMENT, "a.jpg", "image/jpeg", broken, OutputStream.nullOutputStream())
                 )
         );
@@ -170,7 +171,7 @@ class CreateMediaValidationIntegrationTest {
             MediaValidationException.class,
             () -> service
                 .createMediaValidation(
-                    CreateMediaValidationCommand
+                    CreateMediaValidationRequestDto
                         .of(
                             MediaUsage.POST_ATTACHMENT,
                             "a.jpg",
@@ -226,7 +227,7 @@ class CreateMediaValidationIntegrationTest {
                     fail("검증 서비스가 출력을 닫았습니다");
                 }
             };
-            var command = CreateMediaValidationCommand
+            var command = CreateMediaValidationRequestDto
                 .of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input, output);
             if (payload.length == PNG.length) {
                 assertEquals(MediaType.PNG, service.createMediaValidation(command).getType());
@@ -309,7 +310,7 @@ class CreateMediaValidationIntegrationTest {
             MediaValidationException.class,
             () -> service
                 .createMediaValidation(
-                    CreateMediaValidationCommand
+                    CreateMediaValidationRequestDto
                         .of(MediaUsage.POST_ATTACHMENT, "invalid.mp4", "video/mp4", counted, output)
                 )
         );
@@ -354,7 +355,7 @@ class CreateMediaValidationIntegrationTest {
         for (boolean extended : new boolean[]{false, true}) {
             var result = service
                 .createMediaValidation(
-                    CreateMediaValidationCommand
+                    CreateMediaValidationRequestDto
                         .of(
                             MediaUsage.POST_ATTACHMENT,
                             "a.mp4",
@@ -404,7 +405,8 @@ class CreateMediaValidationIntegrationTest {
             MediaValidationException.class,
             () -> service
                 .createMediaValidation(
-                    CreateMediaValidationCommand.of(MediaUsage.POST_ATTACHMENT, "a.mp4", "video/mp4", counted, output)
+                    CreateMediaValidationRequestDto
+                        .of(MediaUsage.POST_ATTACHMENT, "a.mp4", "video/mp4", counted, output)
                 )
         );
         assertTrue(read[0] <= 4096, "파일 제한을 초과하는 ftyp 크기 확인 후 추가로 읽으면 안 됩니다");
@@ -429,7 +431,7 @@ class CreateMediaValidationIntegrationTest {
             MediaValidationException.class,
             () -> service
                 .createMediaValidation(
-                    CreateMediaValidationCommand
+                    CreateMediaValidationRequestDto
                         .of(MediaUsage.POST_ATTACHMENT, "a.jpg", "image/jpeg", sized(JPEG, 10_000_001), out)
                 )
         );
@@ -466,7 +468,7 @@ class CreateMediaValidationIntegrationTest {
             MediaValidationException.class,
             () -> service
                 .createMediaValidation(
-                    CreateMediaValidationCommand.of(MediaUsage.POST_ATTACHMENT, "a.jpg", "image/jpeg", broken, out)
+                    CreateMediaValidationRequestDto.of(MediaUsage.POST_ATTACHMENT, "a.jpg", "image/jpeg", broken, out)
                 )
         );
         assertEquals(ValidationFailure.READ_ERROR, ex.getReason());
@@ -495,7 +497,7 @@ class CreateMediaValidationIntegrationTest {
             MediaValidationException.class,
             () -> service
                 .createMediaValidation(
-                    CreateMediaValidationCommand
+                    CreateMediaValidationRequestDto
                         .of(MediaUsage.POST_ATTACHMENT, "a.jpg", "image/jpeg", sized(JPEG, 8192), broken)
                 )
         );
@@ -526,7 +528,7 @@ class CreateMediaValidationIntegrationTest {
             try (var output = Files.newOutputStream(temporary)) {
                 service
                     .createMediaValidation(
-                        CreateMediaValidationCommand
+                        CreateMediaValidationRequestDto
                             .of(MediaUsage.POST_ATTACHMENT, "a.jpg", "image/jpeg", input, output)
                     );
             }
@@ -540,7 +542,7 @@ class CreateMediaValidationIntegrationTest {
         var out = new ByteArrayOutputStream();
         var result = service
             .createMediaValidation(
-                CreateMediaValidationCommand.of(usage, name, mime, new ByteArrayInputStream(bytes), out)
+                CreateMediaValidationRequestDto.of(usage, name, mime, new ByteArrayInputStream(bytes), out)
             );
         assertEquals(type, result.getType());
         assertEquals(bytes.length, result.getSizeBytes());
@@ -552,7 +554,7 @@ class CreateMediaValidationIntegrationTest {
             MediaValidationException.class,
             () -> service
                 .createMediaValidation(
-                    CreateMediaValidationCommand
+                    CreateMediaValidationRequestDto
                         .of(usage, name, mime, new ByteArrayInputStream(bytes), OutputStream.nullOutputStream())
                 )
         );

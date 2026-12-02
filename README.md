@@ -161,7 +161,7 @@ JPEG, PNG, WebP 및 게시글용 MP4의 기본 식별 정보와 실제 읽은 �
 | `MISSING_EXPECTED_METADATA`, `MISSING_OBJECT_METADATA`, `METADATA_MISMATCH` | 기존 행이나 S3 응답에 검증 정보가 없거나 일치하지 않아 완료를 보류합니다. |
 | `OBSERVATION_FAILED`, `COMPLETION_CONFLICT`, `COMPLETION_FAILED` | S3 조회 실패, 완료 조건 충돌, DB 완료 실패를 각각 나타냅니다. 예외가 있는 경우 `getFailure()`로 원인을 확인하고 같은 UUID로 재시도합니다. |
 
-`RecoverUploadJobUseCase.recoverPreparedUploadJobs(GetPreparedUploadJobsQuery)`는 기준 시각 이하의 `PREPARED` 기록을 수정 시각과 작업 UUID의 DB 바이트 순서로 한 페이지 처리합니다. 페이지 크기는 1~100입니다. 다음 페이지에는 같은 기준 시각과 결과의 `getNextCursor()`를 전달하고, 빈 페이지에서 순회를 마칩니다. 순회 중 새로 기록됐거나 변경됐거나 아직 보류인 작업은 다음 순회에서 다시 확인합니다.
+`RecoverUploadJobUseCase.recoverPreparedUploadJobs(GetPreparedUploadJobsRequestDto)`는 기준 시각 이하의 `PREPARED` 기록을 수정 시각과 작업 UUID의 DB 바이트 순서로 한 페이지 처리합니다. 페이지 크기는 1~100입니다. 다음 페이지에는 같은 기준 시각과 결과의 `getNextCursor()`를 전달하고, 빈 페이지에서 순회를 마칩니다. 순회 중 새로 기록됐거나 변경됐거나 아직 보류인 작업은 다음 순회에서 다시 확인합니다.
 
 자동 재검사와 장기 보류 대응은 만료 정리 단계에서 다룹니다. S3Mock과 로컬 서비스 HTTP는 격리 환경의 검사 범위입니다. 실제 AWS 및 Auth·Gateway 경유 연동은 별도로 확인합니다.
 

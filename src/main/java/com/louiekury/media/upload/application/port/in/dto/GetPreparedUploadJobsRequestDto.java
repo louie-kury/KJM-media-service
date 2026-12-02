@@ -1,8 +1,9 @@
-package com.louiekury.media.upload.application.model;
+package com.louiekury.media.upload.application.port.in.dto;
 
 import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.upload.application.UploadJobValidator;
+import com.louiekury.media.upload.application.model.UploadJobCursor;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import lombok.AccessLevel;
@@ -13,12 +14,12 @@ import lombok.RequiredArgsConstructor;
 @Getter
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 @Builder(access = AccessLevel.PRIVATE)
-public class GetPreparedUploadJobsQuery {
+public class GetPreparedUploadJobsRequestDto {
     private final Instant cutoff;
     private final int limit;
     private final UploadJobCursor cursor;
 
-    public static GetPreparedUploadJobsQuery of(Instant cutoff, int limit, UploadJobCursor cursor) {
+    public static GetPreparedUploadJobsRequestDto of(Instant cutoff, int limit, UploadJobCursor cursor) {
         if (cutoff == null) {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_QUERY, "cutoff is required");
         }

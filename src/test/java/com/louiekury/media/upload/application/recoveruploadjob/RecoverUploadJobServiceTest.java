@@ -5,8 +5,8 @@ import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapte
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.model.ObservedObject;
-import com.louiekury.media.upload.application.model.GetPreparedUploadJobsQuery;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
+import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.sun.net.httpserver.HttpServer;
@@ -122,7 +122,8 @@ class RecoverUploadJobServiceTest {
             assertEquals(second, candidate);
             return Optional.of(COMPLETED_AT);
         });
-        var query = GetPreparedUploadJobsQuery.of(PREPARED_AT, 2, UploadJobCursor.of(PREPARED_AT, UUID.randomUUID()));
+        var query = GetPreparedUploadJobsRequestDto
+            .of(PREPARED_AT, 2, UploadJobCursor.of(PREPARED_AT, UUID.randomUUID()));
         var page = service.recoverPreparedUploadJobs(query);
         assertEquals(List.of(query), jobs.queries);
         assertEquals(
@@ -200,7 +201,7 @@ class RecoverUploadJobServiceTest {
 
     private static final class Jobs implements GetUploadJobPort {
         private final List<UploadJob> jobs;
-        private final List<GetPreparedUploadJobsQuery> queries = new ArrayList<>();
+        private final List<GetPreparedUploadJobsRequestDto> queries = new ArrayList<>();
 
         private Jobs(UploadJob... jobs) {
             this.jobs = List.of(jobs);
@@ -212,7 +213,7 @@ class RecoverUploadJobServiceTest {
         }
 
         @Override
-        public List<UploadJob> getPreparedUploadJobs(GetPreparedUploadJobsQuery query) {
+        public List<UploadJob> getPreparedUploadJobs(GetPreparedUploadJobsRequestDto query) {
             queries.add(query);
             return jobs;
         }

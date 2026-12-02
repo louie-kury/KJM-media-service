@@ -4,11 +4,13 @@ import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.upload.application.PreparedUploadException;
 import com.louiekury.media.upload.application.UploadJobValidator;
-import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadCommand;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadUseCase;
+import com.louiekury.media.upload.application.port.in.dto.CreatePreparedUploadRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto;
+import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import com.louiekury.media.upload.application.port.out.PublishMediaPort;
 import com.louiekury.media.upload.application.port.out.UploadRequestPort;
-import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobResult;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
 import java.util.UUID;
 import lombok.NonNull;
@@ -29,7 +31,7 @@ public class UploadMediaService implements UploadMediaUseCase {
     private final PublishMediaPort media;
 
     @Override
-    public UploadMediaResult uploadMedia(UploadMediaCommand command) {
+    public UploadMediaResultDto uploadMedia(UploadMediaRequestDto command) {
         if (command == null) {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "command is required");
         }
@@ -39,7 +41,7 @@ public class UploadMediaService implements UploadMediaUseCase {
         try {
             jobId = preparedUpload
                 .createPreparedUpload(
-                    CreatePreparedUploadCommand
+                    CreatePreparedUploadRequestDto
                         .of(
                             command.getUploaderId(),
                             command.getUsage(),
@@ -61,7 +63,7 @@ public class UploadMediaService implements UploadMediaUseCase {
         if (failure.getErrorCode() == ErrorCode.STORAGE_REJECTED) {
             requests.recordStorageRejection(jobId);
         }
-        RecoverUploadJobResult result;
+        RecoverUploadJobResultDto result;
         try {
             result = recovery.recoverUploadJob(jobId);
         } catch (RuntimeException recoveryFailure) {

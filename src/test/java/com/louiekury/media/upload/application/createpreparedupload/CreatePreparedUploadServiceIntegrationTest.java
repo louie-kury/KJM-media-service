@@ -11,8 +11,10 @@ import com.louiekury.media.storage.application.StoredCleanupException;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
 import com.louiekury.media.storage.application.port.out.CreateMediaObjectPort;
 import com.louiekury.media.upload.application.PreparedUploadException;
-import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobCommand;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
+import com.louiekury.media.upload.application.port.in.dto.CreatePreparedUploadRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.CreatePreparedUploadResultDto;
+import com.louiekury.media.upload.application.port.in.dto.CreateUploadJobRequestDto;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
@@ -425,7 +427,7 @@ class CreatePreparedUploadServiceIntegrationTest {
         UUID attemptedId;
         java.util.function.Consumer<UploadJob> onCreate = created::add;
 
-        public void createUploadJob(CreateUploadJobCommand command) {
+        public void createUploadJob(CreateUploadJobRequestDto command) {
             var job = new UploadJob(
                 command.getJobId(),
                 command.getObjectKey(),
@@ -462,7 +464,7 @@ class CreatePreparedUploadServiceIntegrationTest {
             }, prefix, java.time.Clock.systemUTC());
         }
 
-        CreatePreparedUploadResult upload(
+        CreatePreparedUploadResultDto upload(
             UUID uploader,
             MediaUsage usage,
             String filename,
@@ -470,7 +472,7 @@ class CreatePreparedUploadServiceIntegrationTest {
             java.io.InputStream input
         ) {
             return delegate
-                .createPreparedUpload(CreatePreparedUploadCommand.of(uploader, usage, filename, type, input));
+                .createPreparedUpload(CreatePreparedUploadRequestDto.of(uploader, usage, filename, type, input));
         }
     }
 }

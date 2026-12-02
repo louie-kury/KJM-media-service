@@ -4,8 +4,8 @@ import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.upload.application.model.MediaAccessEntry;
+import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
-import com.louiekury.media.upload.application.uploadmedia.UploadMediaResult;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -76,7 +76,7 @@ public class PublishedMediaAccessPersistenceAdapter implements MediaAccessStoreP
     }
 
     private static MediaAccessEntry toEntry(PublishedMediaAccessRow row) {
-        UploadMediaResult detail = UploadMediaResult
+        UploadMediaResultDto detail = UploadMediaResultDto
             .of(
                 UUID.fromString(row.getPublicId()),
                 row.getFileName(),

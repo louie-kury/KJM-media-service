@@ -1,4 +1,4 @@
-package com.louiekury.media.storage.application.createmediastorage;
+package com.louiekury.media.storage.application.port.in.dto;
 
 import com.louiekury.media.shared.MediaUsage;
 import java.io.InputStream;
@@ -10,14 +10,14 @@ import lombok.RequiredArgsConstructor;
 @Getter
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 @Builder(access = AccessLevel.PRIVATE)
-public class CreateMediaStorageCommand {
+public class CreateMediaStorageRequestDto {
     private final MediaUsage usage;
     private final String fileName;
     private final String contentType;
     private final InputStream input;
     private final String key;
 
-    public static CreateMediaStorageCommand of(
+    public static CreateMediaStorageRequestDto of(
         MediaUsage usage,
         String fileName,
         String contentType,
