@@ -87,6 +87,19 @@ public interface UploadJobJpaRepository extends JpaRepository<UploadJobJpaEntity
             """, nativeQuery = true)
     int markStorageRejected(@Param("jobId") byte[] jobId);
 
+    // 검사 도중 완료·거절되거나 더 최근 결과가 저장될 수 있으므로 갱신 시점에 다시 확인한다.
+    @Modifying
+    @Query(value = """
+            UPDATE upload_job SET last_rechecked_at = :observedAt, last_recheck_reason = :reason
+            WHERE job_uuid = :jobId AND status = 'PREPARED' AND storage_rejected = FALSE
+              AND (last_rechecked_at IS NULL OR last_rechecked_at < :observedAt)
+            """, nativeQuery = true)
+    int updateRecoveryObservation(
+        @Param("jobId") byte[] jobId,
+        @Param("reason") String reason,
+        @Param("observedAt") LocalDateTime observedAt
+    );
+
     @Query(value = """
             SELECT * FROM upload_job WHERE status = 'PREPARED' AND storage_rejected = FALSE AND updated_at <= :cutoff
             ORDER BY updated_at, job_uuid

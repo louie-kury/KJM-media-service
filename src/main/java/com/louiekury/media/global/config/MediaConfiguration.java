@@ -110,7 +110,7 @@ public class MediaConfiguration {
         GetMediaObjectMetadataUseCase metadata,
         CompleteUploadJobUseCase completion
     ) {
-        return new RecoverUploadJobService(jobs, metadata, completion);
+        return new RecoverUploadJobService(jobs, metadata, completion, Clock.systemUTC());
     }
 
     @Bean

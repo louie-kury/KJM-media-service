@@ -13,6 +13,7 @@ import com.louiekury.media.storage.application.createmediastorage.CreateMediaSto
 import com.louiekury.media.storage.application.model.ObservedObject;
 import com.louiekury.media.upload.adapter.in.scheduler.UploadRecoverySchedulerAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.UploadRecoveryCheckpointAdapter;
+import com.louiekury.media.upload.adapter.out.mysql.UploadRecoveryObservationAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.mapper.UploadRecoveryCheckpointMapper;
 import com.louiekury.media.upload.adapter.out.mysql.repository.UploadRecoveryCheckpointRepository;
 import com.louiekury.media.upload.application.PreparedUploadException;
@@ -25,9 +26,11 @@ import com.louiekury.media.upload.application.model.UploadRecoveryCheckpoint;
 import com.louiekury.media.upload.application.port.in.dto.CreatePreparedUploadRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.CreateUploadJobRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto.Status;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
+import com.louiekury.media.upload.application.port.out.RecordUploadRecoveryObservationPort;
 import com.louiekury.media.upload.application.port.out.UploadRecoveryCheckpointPort;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobService;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
@@ -56,6 +59,8 @@ import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -67,6 +72,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -110,6 +116,7 @@ class UploadJobMySqlIntegrationTest {
     private static final String PUBLICATION_MIGRATION = "V5__publish_media.sql";
     private static final String ACCESS_MIGRATION = "V6__media_access.sql";
     private static final String CHECKPOINT_MIGRATION = "V7__upload_recovery_checkpoint.sql";
+    private static final String OBSERVATION_MIGRATION = "V8__long_pending_upload_observation.sql";
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 1, 2};
 
     @Test
@@ -670,7 +677,353 @@ class UploadJobMySqlIntegrationTest {
     }
 
     @Test
-    @DisplayName("스케줄러가 지연 객체를 완료하면 같은 키의 사용자 재시도가 같은 공개 ID로 발행한다")
+    @DisplayName("운영 뷰는 UTC 마이크로초의 24시간 경계와 기존 작업 사유를 올바르게 표시한다")
+    void listsLongPendingJobsAtUtcMicrosecondBoundary() throws Exception {
+        withUploadSchema(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, CHECKPOINT_MIGRATION);
+            var before = new UUID(0, 1);
+            var exact = new UUID(0, 2);
+            var after = new UUID(0, 3);
+            var rejected = new UUID(0, 4);
+            var cutoff = LocalDateTime.parse("2000-01-01T12:00:00.123456");
+            String schema = db.getCatalog();
+            try (var context = openRecoveryContext(schema)) {
+                var jobs = new JpaUploadJobAccess(context);
+                String checksum = sha256(PNG);
+                jobs
+                    .create(
+                        scheduledCandidate(
+                            before,
+                            "older.png",
+                            cutoff.minusNanos(1000).toInstant(ZoneOffset.UTC),
+                            checksum
+                        )
+                    );
+                jobs.create(scheduledCandidate(exact, "exact.png", cutoff.toInstant(ZoneOffset.UTC), checksum));
+                jobs
+                    .create(
+                        scheduledCandidate(
+                            after,
+                            "younger.png",
+                            cutoff.plusNanos(1000).toInstant(ZoneOffset.UTC),
+                            checksum
+                        )
+                    );
+                insertRejectedUpload(db, rejected, cutoff, checksum);
+                applyMigrations(db, OBSERVATION_MIGRATION);
+                try (var sql = db.createStatement()) {
+                    sql.execute("SET time_zone = '+09:00'");
+                    sql.execute("SET timestamp = 946814400.123455");
+                    assertEquals(
+                        List.of(new PendingUpload(before, cutoff.minusNanos(1000), null, "NOT_OBSERVED")),
+                        pendingUploads(db)
+                    );
+
+                    sql.execute("SET timestamp = 946814400.123456");
+                    assertEquals(
+                        List
+                            .of(
+                                new PendingUpload(before, cutoff.minusNanos(1000), null, "NOT_OBSERVED"),
+                                new PendingUpload(exact, cutoff, null, "NOT_OBSERVED"),
+                                new PendingUpload(rejected, cutoff, null, "STORAGE_REJECTED")
+                            ),
+                        pendingUploads(db)
+                    );
+                    verifyPendingIndexAndConstraints(sql, exact);
+
+                    sql.execute("SET timestamp = 946814400.123457");
+                    assertTrue(
+                        pendingUploads(db)
+                            .contains(new PendingUpload(after, cutoff.plusNanos(1000), null, "NOT_OBSERVED"))
+                    );
+                    sql.execute("SET timestamp = 946814399.000000");
+                    assertEquals(List.of(), pendingUploads(db));
+                }
+                assertEquals(cutoff.toInstant(ZoneOffset.UTC), jobs.findById(exact).orElseThrow().getCreatedAt());
+            }
+        });
+    }
+
+    private static void insertRejectedUpload(Connection db, UUID id, LocalDateTime createdAt, String checksum)
+        throws SQLException {
+        var binaryChecksum = Base64.getDecoder().decode(checksum);
+        try (var insert = db.prepareStatement("""
+                INSERT INTO upload_job (job_uuid, object_key, uploader_uuid, media_usage, status, created_at,
+                    updated_at, file_name, content_type, file_size, checksum_sha256, idempotency_key, storage_rejected)
+                VALUES (UUID_TO_BIN(?), 'rejected.png', UUID_TO_BIN(UUID()), 'PET_PROFILE', 'PREPARED',
+                    ?, ?, 'rejected.png', 'image/png', 1, ?, 'rejected-key', TRUE)
+                """)) {
+            insert.setString(1, id.toString());
+            insert.setObject(2, createdAt);
+            insert.setObject(3, createdAt);
+            insert.setBytes(4, binaryChecksum);
+            assertEquals(1, insert.executeUpdate());
+        }
+    }
+
+    private static void verifyPendingIndexAndConstraints(Statement sql, UUID id) throws SQLException {
+        try (var rows = sql.executeQuery("EXPLAIN SELECT * FROM long_pending_upload_job")) {
+            var possibleKeys = new ArrayList<String>();
+            while (rows.next()) {
+                if ("upload_job".equals(rows.getString("table"))) {
+                    possibleKeys.add(rows.getString("possible_keys"));
+                }
+            }
+            assertTrue(
+                possibleKeys.stream().anyMatch(keys -> keys != null && keys.contains("idx_upload_job_long_pending")),
+                possibleKeys.toString()
+            );
+        }
+        for (String invalid : List
+            .of(
+                "last_recheck_reason = 'OBJECT_ABSENT'",
+                "last_rechecked_at = UTC_TIMESTAMP(6)",
+                "last_rechecked_at = UTC_TIMESTAMP(6), last_recheck_reason = 'object_absent'"
+            )) {
+            var failure = assertThrows(
+                SQLException.class,
+                () -> sql
+                    .executeUpdate("UPDATE upload_job SET " + invalid + " WHERE job_uuid = UUID_TO_BIN('" + id + "')")
+            );
+            assertEquals(3819, failure.getErrorCode(), invalid);
+        }
+    }
+
+    @Test
+    @DisplayName("나중에 끝난 과거 관찰과 완료와 경합한 관찰은 최신 기록을 바꾸지 않는다")
+    void rejectsStaleAndPostCompletionObservations() throws Exception {
+        withUploadSchema(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, CHECKPOINT_MIGRATION, OBSERVATION_MIGRATION);
+            try (var sql = db.createStatement()) {
+                sql.execute("SET time_zone = '+00:00'");
+            }
+            var id = new UUID(Long.MIN_VALUE, 1);
+            var preparedAt = Instant.parse("2000-01-01T12:00:00.123456Z");
+            var earlierCheck = preparedAt.plus(Duration.ofHours(24)).plusNanos(1000);
+            var laterCheck = earlierCheck.plusNanos(1000);
+            try (var context = openRecoveryContext(db.getCatalog())) {
+                var jobs = new JpaUploadJobAccess(context);
+                jobs.create(scheduledCandidate(id, "held.png", preparedAt, sha256(PNG)));
+                var observations = context.getBean(RecordUploadRecoveryObservationPort.class);
+                observations.record(id, Status.OBJECT_ABSENT, earlierCheck);
+                assertEquals(
+                    List.of(new PendingUpload(id, utc(preparedAt), utc(earlierCheck), "OBJECT_ABSENT")),
+                    pendingUploads(db)
+                );
+                assertEquals(preparedAt, jobs.findById(id).orElseThrow().getUpdatedAt());
+
+                applyMigrations(db, OBSERVATION_MIGRATION);
+                try (var sql = db.createStatement()) {
+                    sql.execute("DROP VIEW long_pending_upload_job");
+                }
+                applyMigrations(db, OBSERVATION_MIGRATION);
+                assertEquals(
+                    List.of(new PendingUpload(id, utc(preparedAt), utc(earlierCheck), "OBJECT_ABSENT")),
+                    pendingUploads(db)
+                );
+
+                raceObservationWithCommittedRow(db, id, """
+                    last_rechecked_at = '2000-01-02 12:00:00.123458', last_recheck_reason = 'METADATA_MISMATCH'
+                    """, () -> observations.record(id, Status.OBSERVATION_FAILED, earlierCheck));
+                assertEquals(
+                    List.of(new PendingUpload(id, utc(preparedAt), utc(laterCheck), "METADATA_MISMATCH")),
+                    pendingUploads(db)
+                );
+                assertEquals(preparedAt, jobs.findById(id).orElseThrow().getUpdatedAt());
+
+                raceObservationWithCommittedRow(db, id, """
+                    status = 'COMPLETED', updated_at = '2000-01-02 12:00:00.123459'
+                    """, () -> observations.record(id, Status.COMPLETION_CONFLICT, laterCheck.plusNanos(2000)));
+                assertEquals(List.of(), pendingUploads(db));
+                try (var sql = db.createStatement();
+                    var rows = sql.executeQuery("SELECT last_recheck_reason, last_rechecked_at FROM upload_job")) {
+                    assertTrue(rows.next());
+                    assertEquals("METADATA_MISMATCH", rows.getString(1));
+                    assertEquals(utc(laterCheck), rows.getObject(2, LocalDateTime.class));
+                }
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("페이지 뒤 작업의 실제 시작 시각이 더 최근이면 MySQL에 최신 사유를 기록한다")
+    void updatesLaterJobObservationUsingItsOwnStartTime() throws Exception {
+        withUploadSchema(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, CHECKPOINT_MIGRATION, OBSERVATION_MIGRATION);
+            try (var sql = db.createStatement()) {
+                sql.execute("SET time_zone = '+00:00'");
+            }
+            var first = new UUID(0, 1);
+            var second = new UUID(0, 2);
+            Instant startedAt = Instant.parse("2000-01-02T10:00:00.123456Z");
+            Instant preparedAt = startedAt.minus(Duration.ofHours(25));
+            Instant interveningCheck = startedAt.plus(Duration.ofMinutes(3));
+            Instant secondStartedAt = startedAt.plus(Duration.ofMinutes(5));
+            var clockTime = new AtomicReference<>(startedAt.plusNanos(999));
+            InstantSource timeSource = clockTime::get;
+            Clock clock = timeSource.withZone(ZoneOffset.UTC);
+            try (var context = openRecoveryContext(db.getCatalog())) {
+                var jobs = new JpaUploadJobAccess(context);
+                String checksum = sha256(PNG);
+                jobs.create(scheduledCandidate(first, "first.png", preparedAt, checksum));
+                jobs.create(scheduledCandidate(second, "second.png", preparedAt, checksum));
+                var observations = context.getBean(RecordUploadRecoveryObservationPort.class);
+                observations.record(second, Status.OBSERVATION_FAILED, interveningCheck);
+
+                var recovery = new RecoverUploadJobService(context.getBean(GetUploadJobPort.class), key -> {
+                    if ("first.png".equals(key)) {
+                        clockTime.set(secondStartedAt.plusNanos(999));
+                    }
+                    return Optional.empty();
+                }, context.getBean(CompleteUploadJobUseCase.class), clock);
+                var recheck = new RecheckUploadJobsService(
+                    recovery,
+                    context.getBean(UploadRecoveryCheckpointPort.class),
+                    observations,
+                    clock,
+                    Duration.ofMinutes(1),
+                    2
+                );
+                new UploadRecoverySchedulerAdapter(recheck).recheckUploadJobs();
+
+                assertEquals(
+                    List
+                        .of(
+                            new PendingUpload(first, utc(preparedAt), utc(startedAt), "OBJECT_ABSENT"),
+                            new PendingUpload(second, utc(preparedAt), utc(secondStartedAt), "OBJECT_ABSENT")
+                        ),
+                    pendingUploads(db)
+                );
+            }
+        });
+    }
+
+    private static void raceObservationWithCommittedRow(Connection db, UUID id, String update, Runnable observe)
+        throws Exception {
+        var executor = Executors.newSingleThreadExecutor();
+        db.setAutoCommit(false);
+        try (var write = db.prepareStatement("UPDATE upload_job SET " + update + " WHERE job_uuid = UUID_TO_BIN(?)")) {
+            write.setString(1, id.toString());
+            assertEquals(1, write.executeUpdate());
+            var started = new CountDownLatch(1);
+            var pendingWrite = executor.submit(() -> {
+                started.countDown();
+                observe.run();
+            });
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> pendingWrite.get(250, TimeUnit.MILLISECONDS));
+            db.commit();
+            pendingWrite.get(10, TimeUnit.SECONDS);
+        } finally {
+            db.rollback();
+            db.setAutoCommit(true);
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("운영 계정은 오래된 작업의 네 컬럼만 읽으며 원본 조회와 뷰 쓰기를 거절당한다")
+    void limitsOperatorToReadingViewColumns() throws Exception {
+        withUploadSchema(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, CHECKPOINT_MIGRATION, OBSERVATION_MIGRATION);
+            String user = "media_r_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+            String password = UUID.randomUUID().toString();
+            String account = "'" + user + "'@'%'";
+            String schema = db.getCatalog();
+            try (var admin = db.createStatement()) {
+                admin.execute("CREATE USER " + account + " IDENTIFIED BY '" + password + "'");
+                try {
+                    admin.execute("GRANT SELECT ON `" + schema + "`.long_pending_upload_job TO " + account);
+                    var source = new TestDataSource(required("MEDIA_TEST_JDBC_URL"), user, password, schema);
+                    try (var reader = source.getConnection(); var sql = reader.createStatement()) {
+                        sql.execute("SET time_zone = '+00:00'");
+                        verifyOperatorCannotAdvanceAgeCutoff(admin, sql);
+                        try (var rows = sql.executeQuery("SELECT * FROM long_pending_upload_job")) {
+                            var columns = rows.getMetaData();
+                            assertEquals(4, columns.getColumnCount());
+                            assertEquals("job_uuid", columns.getColumnLabel(1));
+                            assertEquals("created_at", columns.getColumnLabel(2));
+                            assertEquals("last_rechecked_at", columns.getColumnLabel(3));
+                            assertEquals("reason", columns.getColumnLabel(4));
+                        }
+                        assertEquals(
+                            1142,
+                            assertThrows(SQLException.class, () -> sql.executeQuery("SELECT job_uuid FROM upload_job"))
+                                .getErrorCode()
+                        );
+                        assertEquals(
+                            1142,
+                            assertThrows(
+                                SQLException.class,
+                                () -> sql
+                                    .executeUpdate("UPDATE long_pending_upload_job SET created_at = NULL WHERE 1=0")
+                            ).getErrorCode()
+                        );
+                    }
+                } finally {
+                    admin.execute("DROP USER " + account);
+                }
+            }
+        });
+    }
+
+    private static void verifyOperatorCannotAdvanceAgeCutoff(Statement admin, Statement reader) throws SQLException {
+        String olderId = new UUID(0, 1).toString();
+        String newerId = new UUID(0, 2).toString();
+        try (var insert = admin.getConnection().prepareStatement("""
+                INSERT INTO upload_job
+                    (job_uuid, object_key, uploader_uuid, media_usage, status, created_at, updated_at)
+                VALUES
+                    (UUID_TO_BIN(?), 'older.png', UUID_TO_BIN(UUID()), 'PET_PROFILE', 'PREPARED',
+                        UTC_TIMESTAMP(6) - INTERVAL 2 DAY, UTC_TIMESTAMP(6) - INTERVAL 2 DAY),
+                    (UUID_TO_BIN(?), 'newer.png', UUID_TO_BIN(UUID()), 'PET_PROFILE', 'PREPARED',
+                        UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
+                """)) {
+            insert.setString(1, olderId);
+            insert.setString(2, newerId);
+            assertEquals(2, insert.executeUpdate());
+        }
+        try (var row = admin.executeQuery("SELECT UNIX_TIMESTAMP() + 172800")) {
+            assertTrue(row.next());
+            reader.execute("SET timestamp = " + row.getLong(1));
+        }
+        try (var rows = reader.executeQuery("SELECT job_uuid FROM long_pending_upload_job")) {
+            assertTrue(rows.next());
+            assertEquals(olderId, rows.getString(1));
+            assertFalse(rows.next());
+        }
+    }
+
+    private static List<PendingUpload> pendingUploads(Connection db) throws SQLException {
+        try (var sql = db.createStatement(); var rows = sql.executeQuery("""
+                SELECT job_uuid, created_at, last_rechecked_at, reason
+                FROM long_pending_upload_job ORDER BY created_at, job_uuid
+                """)) {
+            var result = new ArrayList<PendingUpload>();
+            while (rows.next()) {
+                result
+                    .add(
+                        new PendingUpload(
+                            UUID.fromString(rows.getString(1)),
+                            rows.getObject(2, LocalDateTime.class),
+                            rows.getObject(3, LocalDateTime.class),
+                            rows.getString(4)
+                        )
+                    );
+            }
+            return result;
+        }
+    }
+
+    private static LocalDateTime utc(Instant value) {
+        return LocalDateTime.ofInstant(value, ZoneOffset.UTC);
+    }
+
+    private record PendingUpload(UUID id, LocalDateTime createdAt, LocalDateTime lastRecheckedAt, String reason) {
+    }
+
+    @Test
+    @DisplayName("관찰 기록이 실패해도 지연 객체가 완료되고 같은 키의 재시도는 같은 공개 ID로 발행한다")
     void completesDelayedObjectForPublicationOnIdempotentRetry() throws Exception {
         withUploadSchema(db -> {
             applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, CHECKPOINT_MIGRATION);
@@ -756,7 +1109,14 @@ class UploadJobMySqlIntegrationTest {
                     )
             );
         var jobs = new JpaUploadJobAccess(context);
-        var scheduler = recoveryScheduler(context, preparedAt, context.getBean(RecoverUploadJobUseCase.class));
+        var scheduler = recoveryScheduler(
+            context,
+            preparedAt,
+            context.getBean(RecoverUploadJobUseCase.class),
+            (job, reason, time) -> {
+                throw new IllegalStateException("observation write unavailable");
+            }
+        );
 
         scheduler.recheckUploadJobs();
         assertEquals(List.of("HEAD", "GET"), requests);
@@ -822,6 +1182,14 @@ class UploadJobMySqlIntegrationTest {
                             new UploadRecoveryCheckpointMapper(context.getBean(UploadJobPersistenceMapper.class))
                         )
                     );
+                context
+                    .registerBean(
+                        RecordUploadRecoveryObservationPort.class,
+                        () -> new UploadRecoveryObservationAdapter(
+                            context.getBean(UploadJobJpaRepository.class),
+                            context.getBean(UploadJobPersistenceMapper.class)
+                        )
+                    );
             })
             .run(
                 "--spring.datasource.url=" + withDatabase(required("MEDIA_TEST_JDBC_URL"), schema),
@@ -843,7 +1211,7 @@ class UploadJobMySqlIntegrationTest {
             assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
             observedKeys.add(key);
             return Optional.empty();
-        }, context.getBean(CompleteUploadJobUseCase.class));
+        }, context.getBean(CompleteUploadJobUseCase.class), Clock.fixed(cutoff.plusSeconds(60), ZoneOffset.UTC));
         return recoveryScheduler(context, cutoff, recovery);
     }
 
@@ -852,10 +1220,21 @@ class UploadJobMySqlIntegrationTest {
         Instant cutoff,
         RecoverUploadJobUseCase recovery
     ) {
+        return recoveryScheduler(context, cutoff, recovery, (job, reason, time) -> {
+        });
+    }
+
+    private static UploadRecoverySchedulerAdapter recoveryScheduler(
+        ConfigurableApplicationContext context,
+        Instant cutoff,
+        RecoverUploadJobUseCase recovery,
+        RecordUploadRecoveryObservationPort observations
+    ) {
         return new UploadRecoverySchedulerAdapter(
             new RecheckUploadJobsService(
                 recovery,
                 context.getBean(UploadRecoveryCheckpointPort.class),
+                observations,
                 Clock.fixed(cutoff.plusSeconds(60), ZoneOffset.ofHours(9)),
                 Duration.ofMinutes(1),
                 1
@@ -1819,7 +2198,12 @@ class UploadJobMySqlIntegrationTest {
                         + "status = 'PREPARED' OR file_name <> 'completion-rollback.png')"
                 );
         }
-        var retry = new RecoverUploadJobService(get, key -> Optional.of(fullEvidence(rolledBack, key)), complete);
+        var retry = new RecoverUploadJobService(
+            get,
+            key -> Optional.of(fullEvidence(rolledBack, key)),
+            complete,
+            Clock.systemUTC()
+        );
         var rejected = retry.recoverUploadJob(rolledBack.getJobId());
         assertEquals("COMPLETION_FAILED", rejected.getStatus().name());
         assertEquals(3819, sqlCause(rejected.getFailure()).getErrorCode());
@@ -1846,7 +2230,7 @@ class UploadJobMySqlIntegrationTest {
         }
         var withoutObservation = new RecoverUploadJobService(get, key -> {
             throw new AssertionError("완료가 커밋된 작업은 이미 기록된 시각을 반환합니다");
-        }, complete);
+        }, complete, Clock.systemUTC());
         var alreadyCompleted = withoutObservation.recoverUploadJob(lostReply.getJobId());
         assertEquals("COMPLETED", alreadyCompleted.getStatus().name());
         assertEquals(storedAt, alreadyCompleted.getCompletedAt());
@@ -1865,7 +2249,7 @@ class UploadJobMySqlIntegrationTest {
         var recovering = new RecoverUploadJobService(get, key -> {
             observed.countDown();
             return Optional.of(fullEvidence(racing, key));
-        }, complete);
+        }, complete, Clock.systemUTC());
         var executor = Executors.newFixedThreadPool(2);
         try {
             var normal = executor.submit(() -> complete.completeUploadJob(racing).orElseThrow());

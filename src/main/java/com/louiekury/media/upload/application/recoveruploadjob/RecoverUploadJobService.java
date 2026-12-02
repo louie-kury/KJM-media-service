@@ -8,27 +8,39 @@ import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJo
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverPreparedUploadJobsResultDto;
+import com.louiekury.media.upload.application.port.in.dto.RecoverPreparedUploadJobsResultDto.JobResultDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto.Status;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.domain.UploadJob;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import lombok.NonNull;
-import lombok.RequiredArgsConstructor;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-@RequiredArgsConstructor
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 public class RecoverUploadJobService implements RecoverUploadJobUseCase {
-    @NonNull
     private final GetUploadJobPort jobs;
-    @NonNull
     private final GetMediaObjectMetadataUseCase metadata;
-    @NonNull
     private final CompleteUploadJobUseCase completion;
+    private final Clock clock;
+
+    public RecoverUploadJobService(
+        GetUploadJobPort jobs,
+        GetMediaObjectMetadataUseCase metadata,
+        CompleteUploadJobUseCase completion,
+        Clock clock
+    ) {
+        this.jobs = Objects.requireNonNull(jobs);
+        this.metadata = Objects.requireNonNull(metadata);
+        this.completion = Objects.requireNonNull(completion);
+        this.clock = Objects.requireNonNull(clock);
+    }
 
     @Override
     public RecoverUploadJobResultDto recoverUploadJob(UUID jobId) {
@@ -52,7 +64,13 @@ public class RecoverUploadJobService implements RecoverUploadJobUseCase {
         }
         UploadJob last = candidates.get(candidates.size() - 1);
         UploadJobCursor next = UploadJobCursor.of(last.getUpdatedAt(), last.getJobId());
-        return new RecoverPreparedUploadJobsResultDto(candidates.stream().map(this::recover).toList(), next);
+        return new RecoverPreparedUploadJobsResultDto(candidates.stream().map(this::recoverCandidate).toList(), next);
+    }
+
+    private JobResultDto recoverCandidate(UploadJob job) {
+        // 앞선 후보가 오래 걸려도 이 작업의 실제 검사 시작 시각을 기록한다.
+        Instant startedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        return new JobResultDto(recover(job), startedAt);
     }
 
     private RecoverUploadJobResultDto recover(UploadJob job) {

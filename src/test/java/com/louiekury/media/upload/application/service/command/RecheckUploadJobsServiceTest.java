@@ -1,20 +1,31 @@
 package com.louiekury.media.upload.application.service.command;
 
+import com.louiekury.media.shared.MediaUsage;
+import com.louiekury.media.upload.adapter.in.scheduler.UploadRecoverySchedulerAdapter;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.upload.application.model.UploadRecoveryCheckpoint;
 import com.louiekury.media.upload.application.port.in.command.RecheckUploadJobsUseCase;
 import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverPreparedUploadJobsResultDto;
+import com.louiekury.media.upload.application.port.in.dto.RecoverPreparedUploadJobsResultDto.JobResultDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto.Status;
+import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
+import com.louiekury.media.upload.application.port.out.RecordUploadRecoveryObservationPort;
 import com.louiekury.media.upload.application.port.out.UploadRecoveryCheckpointPort;
+import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobService;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
+import com.louiekury.media.upload.domain.UploadJob;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -140,10 +151,165 @@ class RecheckUploadJobsServiceTest {
         assertCheckpoint(checkpoints.load(), 2, null, null);
     }
 
+    @Test
+    @DisplayName("앞 작업의 조회가 오래 걸리면 뒤 작업은 자기 조회가 시작된 시각을 기록한다")
+    void recordsEachJobAtItsOwnRecoveryStart() {
+        var first = recoveryCandidate(FIRST, "first.png");
+        var second = recoveryCandidate(SECOND, "second.png");
+        Instant startedAt = Instant.parse("2026-12-02T10:00:00.123456Z");
+        var currentTime = new AtomicReference<>(startedAt.plusNanos(999));
+        InstantSource timeSource = currentTime::get;
+        Clock clock = timeSource.withZone(ZoneOffset.UTC);
+        var jobs = new GetUploadJobPort() {
+            @Override
+            public Optional<UploadJob> getUploadJob(UUID jobId) {
+                return fail("예약된 재검사는 한 페이지를 읽어야 합니다");
+            }
+
+            @Override
+            public List<UploadJob> getPreparedUploadJobs(GetPreparedUploadJobsRequestDto query) {
+                return List.of(first, second);
+            }
+        };
+        var recovery = new RecoverUploadJobService(jobs, key -> {
+            long elapsedSeconds = first.getObjectKey().equals(key) ? 300 : 60;
+            currentTime.updateAndGet(time -> time.plusSeconds(elapsedSeconds));
+            return Optional.empty();
+        }, job -> fail("객체가 없는 작업은 완료할 수 없습니다"), clock);
+        var recorded = new ArrayList<Observation>();
+        var service = new RecheckUploadJobsService(
+            recovery,
+            new Checkpoints(),
+            (job, reason, time) -> recorded.add(new Observation(job, reason, time)),
+            clock,
+            GRACE,
+            2
+        );
+
+        new UploadRecoverySchedulerAdapter(service).recheckUploadJobs();
+
+        assertEquals(
+            List
+                .of(
+                    new Observation(first.getJobId(), Status.OBJECT_ABSENT, startedAt),
+                    new Observation(second.getJobId(), Status.OBJECT_ABSENT, startedAt.plusSeconds(300))
+                ),
+            recorded
+        );
+    }
+
+    private static UploadJob recoveryCandidate(UploadJobCursor candidate, String key) {
+        return new UploadJob(
+            candidate.getJobId(),
+            key,
+            new UUID(0, 10),
+            MediaUsage.PET_PROFILE,
+            candidate.getUpdatedAt(),
+            candidate.getUpdatedAt(),
+            key,
+            "image/png",
+            8L,
+            "TEtqO+ExSrhhOL70MU3eAi5gCWDYaJosj4YxgC0g2rY="
+        );
+    }
+
+    @Test
+    @DisplayName("작업별 재검사 결과 중 보류 사유만 해당 작업의 관찰로 기록한다")
+    void recordsOnlyPendingReasons() {
+        var checkpoints = new Checkpoints();
+        var recorded = new ArrayList<Observation>();
+        var candidates = List
+            .of(
+                RecoverUploadJobResultDto.pending(new UUID(0, 1), Status.OBJECT_ABSENT),
+                RecoverUploadJobResultDto.pending(new UUID(0, 2), Status.MISSING_EXPECTED_METADATA),
+                RecoverUploadJobResultDto.pending(new UUID(0, 3), Status.MISSING_OBJECT_METADATA),
+                RecoverUploadJobResultDto.pending(new UUID(0, 4), Status.METADATA_MISMATCH),
+                RecoverUploadJobResultDto.observationFailed(new UUID(0, 5), new IllegalStateException("unavailable")),
+                RecoverUploadJobResultDto.pending(new UUID(0, 6), Status.COMPLETION_CONFLICT),
+                RecoverUploadJobResultDto.completionFailed(new UUID(0, 7), new IllegalStateException("write failed")),
+                RecoverUploadJobResultDto.completed(new UUID(0, 8), NOW),
+                RecoverUploadJobResultDto.pending(new UUID(0, 9), Status.JOB_NOT_FOUND),
+                RecoverUploadJobResultDto.pending(new UUID(0, 10), Status.STORAGE_REJECTED)
+            );
+        var last = UploadJobCursor.of(CUTOFF, new UUID(0, 10));
+        Instant startedAt = Instant.parse("2026-12-02T12:01:00.123456Z");
+        service(
+            checkpoints,
+            NOW,
+            query -> new RecoverPreparedUploadJobsResultDto(
+                candidates.stream().map(result -> new JobResultDto(result, startedAt)).toList(),
+                last
+            ),
+            (job, reason, time) -> recorded.add(new Observation(job, reason, time)),
+            candidates.size()
+        ).recheckUploadJobs();
+
+        assertEquals(
+            List
+                .of(
+                    new Observation(new UUID(0, 1), Status.OBJECT_ABSENT, startedAt),
+                    new Observation(new UUID(0, 2), Status.MISSING_EXPECTED_METADATA, startedAt),
+                    new Observation(new UUID(0, 3), Status.MISSING_OBJECT_METADATA, startedAt),
+                    new Observation(new UUID(0, 4), Status.METADATA_MISMATCH, startedAt),
+                    new Observation(new UUID(0, 5), Status.OBSERVATION_FAILED, startedAt),
+                    new Observation(new UUID(0, 6), Status.COMPLETION_CONFLICT, startedAt),
+                    new Observation(new UUID(0, 7), Status.COMPLETION_FAILED, startedAt)
+                ),
+            recorded
+        );
+        assertCheckpoint(checkpoints.load(), 2, CUTOFF, last);
+    }
+
+    @Test
+    @DisplayName("관찰 쓰기 실패 뒤에도 나머지 작업을 기록하고 체크포인트는 전진한다")
+    void continuesPageAfterObservationWriteFailure() {
+        var checkpoints = new Checkpoints();
+        var successfulWrites = new ArrayList<UUID>();
+        service(
+            checkpoints,
+            NOW,
+            query -> new RecoverPreparedUploadJobsResultDto(
+                List
+                    .of(
+                        new JobResultDto(
+                            RecoverUploadJobResultDto.pending(FIRST.getJobId(), Status.OBJECT_ABSENT),
+                            NOW
+                        ),
+                        new JobResultDto(
+                            RecoverUploadJobResultDto.pending(SECOND.getJobId(), Status.METADATA_MISMATCH),
+                            NOW
+                        )
+                    ),
+                SECOND
+            ),
+            (job, reason, time) -> {
+                if (job.equals(FIRST.getJobId())) {
+                    throw new IllegalStateException("observation write unavailable");
+                }
+                successfulWrites.add(job);
+            },
+            2
+        ).recheckUploadJobs();
+
+        assertEquals(List.of(SECOND.getJobId()), successfulWrites);
+        assertCheckpoint(checkpoints.load(), 2, CUTOFF, SECOND);
+    }
+
     private static RecheckUploadJobsUseCase service(
         Checkpoints checkpoints,
         Instant now,
         Function<GetPreparedUploadJobsRequestDto, RecoverPreparedUploadJobsResultDto> page
+    ) {
+        return service(checkpoints, now, page, (job, reason, time) -> {
+        }, 1);
+    }
+
+    private static RecheckUploadJobsUseCase service(
+        Checkpoints checkpoints,
+        Instant now,
+        Function<GetPreparedUploadJobsRequestDto, RecoverPreparedUploadJobsResultDto> page,
+        RecordUploadRecoveryObservationPort observations,
+        int pageSize
     ) {
         var recovery = new RecoverUploadJobUseCase() {
             @Override
@@ -156,12 +322,19 @@ class RecheckUploadJobsServiceTest {
                 return page.apply(query);
             }
         };
-        return new RecheckUploadJobsService(recovery, checkpoints, Clock.fixed(now, ZoneOffset.ofHours(9)), GRACE, 1);
+        return new RecheckUploadJobsService(
+            recovery,
+            checkpoints,
+            observations,
+            Clock.fixed(now, ZoneOffset.ofHours(9)),
+            GRACE,
+            pageSize
+        );
     }
 
     private static RecoverPreparedUploadJobsResultDto pendingPage(UploadJobCursor cursor, Status status) {
         return new RecoverPreparedUploadJobsResultDto(
-            List.of(RecoverUploadJobResultDto.pending(cursor.getJobId(), status)),
+            List.of(new JobResultDto(RecoverUploadJobResultDto.pending(cursor.getJobId(), status), NOW)),
             cursor
         );
     }
@@ -192,6 +365,9 @@ class RecheckUploadJobsServiceTest {
     private static void assertCursor(UploadJobCursor expected, UploadJobCursor actual) {
         assertEquals(expected.getUpdatedAt(), actual.getUpdatedAt());
         assertEquals(expected.getJobId(), actual.getJobId());
+    }
+
+    private record Observation(UUID job, Status reason, Instant time) {
     }
 
     private static final class Checkpoints implements UploadRecoveryCheckpointPort {
