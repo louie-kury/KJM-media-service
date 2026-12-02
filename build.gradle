@@ -1,0 +1,137 @@
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.StandardCharsets
+
+plugins {
+    id 'java'
+    id 'checkstyle'
+    id 'com.diffplug.spotless' version '8.12.0'
+    id 'org.springframework.boot' version '4.1.2'
+    id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'com.louiekury'
+version = '0.0.1-SNAPSHOT'
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(17) }
+}
+
+repositories { mavenCentral() }
+
+def javaStyleSources = fileTree('src') {
+    include 'main/java/**/*.java', 'test/java/**/*.java'
+}
+
+spotless {
+    encoding 'UTF-8'
+    java {
+        target javaStyleSources
+        eclipse('4.39').configFile('config/format/eclipse-formatter.xml')
+        removeUnusedImports()
+        importOrder('', '\\#')
+        trimTrailingWhitespace()
+        endWithNewline()
+    }
+}
+
+checkstyle {
+    toolVersion = '12.3.1'
+}
+
+// The formatter normalizes line endings before applying any text rules.
+def javaFileBase = layout.projectDirectory.asFile.toPath()
+def checkJavaFileEncoding = tasks.register('checkJavaFileEncoding') {
+    group = 'verification'
+    description = 'Checks Java source bytes for UTF-8 without BOM and exactly one final LF.'
+    inputs.files(javaStyleSources).withPathSensitivity(PathSensitivity.RELATIVE)
+
+    doLast {
+        def violations = []
+        inputs.files.sort().each { source ->
+            def path = javaFileBase.relativize(source.toPath())
+            String contents
+            try {
+                contents = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(source.bytes)).toString()
+            } catch (CharacterCodingException ignored) {
+                violations << "${path}: invalid UTF-8"
+                return
+            }
+            if (contents.startsWith('\uFEFF')) {
+                violations << "${path}: UTF-8 BOM"
+            }
+            if (contents.contains('\r')) {
+                violations << "${path}: non-LF line endings"
+            }
+            if (!contents.endsWith('\n') || contents.endsWith('\n\n')) {
+                violations << "${path}: expected exactly one final LF"
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new GradleException(violations.join(System.lineSeparator()))
+        }
+    }
+}
+
+tasks.named('check') { dependsOn checkJavaFileEncoding }
+
+dependencyManagement {
+    imports {
+        mavenBom 'org.springframework.cloud:spring-cloud-dependencies:2025.1.4'
+    }
+}
+
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework.cloud:spring-cloud-starter-netflix-eureka-client'
+    implementation 'org.springframework.security:spring-security-oauth2-jose'
+    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1'
+    compileOnly 'org.projectlombok:lombok'
+    annotationProcessor 'org.projectlombok:lombok'
+    runtimeOnly 'com.mysql:mysql-connector-j'
+    implementation 'software.amazon.awssdk:s3:2.59.6'
+    testImplementation 'org.junit.jupiter:junit-jupiter:6.0.3'
+    testImplementation 'com.tngtech.archunit:archunit-junit5:1.4.1'
+    testImplementation 'com.adobe.testing:s3mock-junit5:4.9.1'
+    testImplementation 'software.amazon.awssdk:apache-client:2.59.6'
+    testRuntimeOnly 'com.mysql:mysql-connector-j:9.7.0'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.0.3'
+
+    // AWS SDK - IAM Identity Center (SSO)
+    implementation 'software.amazon.awssdk:sso:2.59.6'
+    implementation 'software.amazon.awssdk:ssooidc:2.59.6'
+}
+
+def mysqlTests = ['**/UploadJobMySqlIntegrationTest.class']
+def s3MockTests = ['**/S3MediaObjectReadIntegrationTest.class', '**/S3MockStorageIntegrationTest.class']
+
+tasks.named('test') {
+    useJUnitPlatform()
+    exclude mysqlTests
+    exclude s3MockTests
+    dependsOn 's3MockTest'
+}
+
+evaluationDependsOn(':s3mock-test-runtime')
+def s3MockRuntime = project(':s3mock-test-runtime').sourceSets.main.runtimeClasspath
+
+tasks.register('s3MockTest', Test) {
+    description = 'Runs S3Mock tests using their isolated Spring Boot 3 runtime.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.output + sourceSets.main.output + s3MockRuntime
+    systemProperty 'server.port', '0'
+    useJUnitPlatform()
+    include s3MockTests
+}
+
+tasks.register('mysqlTest', Test) {
+    description = 'Runs the upload job integration tests against an explicitly configured MySQL database.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    include mysqlTests
+}
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }

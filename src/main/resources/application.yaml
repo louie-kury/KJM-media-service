@@ -1,0 +1,40 @@
+server:
+  port: ${MEDIA_PORT:8082}
+  tomcat:
+    max-part-header-size: 2KB
+
+spring:
+  application:
+    name: media-service
+  datasource:
+    url: ${MYSQL_URL}
+    username: ${MYSQL_USERNAME}
+    password: ${MYSQL_PASSWORD}
+    hikari:
+      # Connector/J exposes the violated MySQL key in the localized 1062 message.
+      connection-init-sql: SET SESSION lc_messages = 'en_US'
+  servlet:
+    multipart:
+      max-file-size: 100000000B
+      max-request-size: 101000000B
+
+media:
+  security:
+    internal-token-secret: ${MEDIA_INTERNAL_TOKEN_SECRET:}
+  s3:
+    bucket: ${AWS_S3_BUCKET}
+    region: ${AWS_REGION}
+    prefix: ${AWS_S3_PREFIX:}
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+eureka:
+  client:
+    enabled: ${MEDIA_EUREKA_ENABLED:false}
+    fetch-registry: false
+    service-url:
+      defaultZone: ${EUREKA_SERVER_URL:http://localhost:8761/eureka/}

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE suppressions PUBLIC "-//Checkstyle//DTD SuppressionFilter Configuration 1.2//EN"
+    "https://checkstyle.org/dtds/suppressions_1_2.dtd">
+<suppressions>
+    <!--
+        Record each indivisible contract value or URL, its reason, and the exact path and line.
+        Match the check with ^com\.puppycrawl\.tools\.checkstyle\.checks\.sizes\.LineLengthCheck$.
+    -->
+</suppressions>
