@@ -72,8 +72,6 @@ public class RecheckUploadJobsService implements RecheckUploadJobsUseCase {
         }
         try {
             var query = GetPreparedUploadJobsRequestDto.of(checkpoint.getCutoff(), pageSize, checkpoint.getCursor());
-            // 먼저 시작한 검사가 늦게 끝나도 더 최근 결과를 덮지 않도록 시작 시각을 남긴다.
-            Instant observedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
             var page = recovery.recoverPreparedUploadJobs(query);
             var results = page.getResults();
             var nextCursor = page.getNextCursor();
@@ -81,9 +79,10 @@ public class RecheckUploadJobsService implements RecheckUploadJobsUseCase {
                 throw new IllegalStateException("Recovery page and cursor are inconsistent");
             }
             var counts = new EnumMap<Status, Integer>(Status.class);
-            for (var result : results) {
+            for (var jobResult : results) {
+                var result = jobResult.getResult();
                 counts.merge(result.getStatus(), 1, Integer::sum);
-                recordObservation(result, observedAt);
+                recordObservation(result, jobResult.getStartedAt());
             }
             boolean saved = saveCheckpoint(checkpoint, results.isEmpty() ? null : checkpoint.getCutoff(), nextCursor);
             LOG
@@ -104,14 +103,14 @@ public class RecheckUploadJobsService implements RecheckUploadJobsUseCase {
         }
     }
 
-    private void recordObservation(RecoverUploadJobResultDto result, Instant observedAt) {
+    private void recordObservation(RecoverUploadJobResultDto result, Instant startedAt) {
         Status status = result.getStatus();
         // 확정 저장 거절은 운영 조회에서 기존 storage_rejected 값으로 표시한다.
         if (status == Status.COMPLETED || status == Status.JOB_NOT_FOUND || status == Status.STORAGE_REJECTED) {
             return;
         }
         try {
-            observations.record(result.getJobId(), status, observedAt);
+            observations.record(result.getJobId(), status, startedAt);
         } catch (RuntimeException failure) {
             LOG
                 .warn(

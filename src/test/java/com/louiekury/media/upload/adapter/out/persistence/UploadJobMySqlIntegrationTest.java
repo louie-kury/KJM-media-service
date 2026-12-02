@@ -59,6 +59,7 @@ import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -844,6 +845,59 @@ class UploadJobMySqlIntegrationTest {
         });
     }
 
+    @Test
+    @DisplayName("페이지 뒤 작업의 실제 시작 시각이 더 최근이면 MySQL에 최신 사유를 기록한다")
+    void updatesLaterJobObservationUsingItsOwnStartTime() throws Exception {
+        withUploadSchema(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, CHECKPOINT_MIGRATION, OBSERVATION_MIGRATION);
+            try (var sql = db.createStatement()) {
+                sql.execute("SET time_zone = '+00:00'");
+            }
+            var first = new UUID(0, 1);
+            var second = new UUID(0, 2);
+            Instant startedAt = Instant.parse("2000-01-02T10:00:00.123456Z");
+            Instant preparedAt = startedAt.minus(Duration.ofHours(25));
+            Instant interveningCheck = startedAt.plus(Duration.ofMinutes(3));
+            Instant secondStartedAt = startedAt.plus(Duration.ofMinutes(5));
+            var clockTime = new AtomicReference<>(startedAt.plusNanos(999));
+            InstantSource timeSource = clockTime::get;
+            Clock clock = timeSource.withZone(ZoneOffset.UTC);
+            try (var context = openRecoveryContext(db.getCatalog())) {
+                var jobs = new JpaUploadJobAccess(context);
+                String checksum = sha256(PNG);
+                jobs.create(scheduledCandidate(first, "first.png", preparedAt, checksum));
+                jobs.create(scheduledCandidate(second, "second.png", preparedAt, checksum));
+                var observations = context.getBean(RecordUploadRecoveryObservationPort.class);
+                observations.record(second, Status.OBSERVATION_FAILED, interveningCheck);
+
+                var recovery = new RecoverUploadJobService(context.getBean(GetUploadJobPort.class), key -> {
+                    if ("first.png".equals(key)) {
+                        clockTime.set(secondStartedAt.plusNanos(999));
+                    }
+                    return Optional.empty();
+                }, context.getBean(CompleteUploadJobUseCase.class), clock);
+                var recheck = new RecheckUploadJobsService(
+                    recovery,
+                    context.getBean(UploadRecoveryCheckpointPort.class),
+                    observations,
+                    clock,
+                    Duration.ofMinutes(1),
+                    2
+                );
+                new UploadRecoverySchedulerAdapter(recheck).recheckUploadJobs();
+
+                assertEquals(
+                    List
+                        .of(
+                            new PendingUpload(first, utc(preparedAt), utc(startedAt), "OBJECT_ABSENT"),
+                            new PendingUpload(second, utc(preparedAt), utc(secondStartedAt), "OBJECT_ABSENT")
+                        ),
+                    pendingUploads(db)
+                );
+            }
+        });
+    }
+
     private static void raceObservationWithCommittedRow(Connection db, UUID id, String update, Runnable observe)
         throws Exception {
         var executor = Executors.newSingleThreadExecutor();
@@ -1157,7 +1211,7 @@ class UploadJobMySqlIntegrationTest {
             assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
             observedKeys.add(key);
             return Optional.empty();
-        }, context.getBean(CompleteUploadJobUseCase.class));
+        }, context.getBean(CompleteUploadJobUseCase.class), Clock.fixed(cutoff.plusSeconds(60), ZoneOffset.UTC));
         return recoveryScheduler(context, cutoff, recovery);
     }
 
@@ -2144,7 +2198,12 @@ class UploadJobMySqlIntegrationTest {
                         + "status = 'PREPARED' OR file_name <> 'completion-rollback.png')"
                 );
         }
-        var retry = new RecoverUploadJobService(get, key -> Optional.of(fullEvidence(rolledBack, key)), complete);
+        var retry = new RecoverUploadJobService(
+            get,
+            key -> Optional.of(fullEvidence(rolledBack, key)),
+            complete,
+            Clock.systemUTC()
+        );
         var rejected = retry.recoverUploadJob(rolledBack.getJobId());
         assertEquals("COMPLETION_FAILED", rejected.getStatus().name());
         assertEquals(3819, sqlCause(rejected.getFailure()).getErrorCode());
@@ -2171,7 +2230,7 @@ class UploadJobMySqlIntegrationTest {
         }
         var withoutObservation = new RecoverUploadJobService(get, key -> {
             throw new AssertionError("완료가 커밋된 작업은 이미 기록된 시각을 반환합니다");
-        }, complete);
+        }, complete, Clock.systemUTC());
         var alreadyCompleted = withoutObservation.recoverUploadJob(lostReply.getJobId());
         assertEquals("COMPLETED", alreadyCompleted.getStatus().name());
         assertEquals(storedAt, alreadyCompleted.getCompletedAt());
@@ -2190,7 +2249,7 @@ class UploadJobMySqlIntegrationTest {
         var recovering = new RecoverUploadJobService(get, key -> {
             observed.countDown();
             return Optional.of(fullEvidence(racing, key));
-        }, complete);
+        }, complete, Clock.systemUTC());
         var executor = Executors.newFixedThreadPool(2);
         try {
             var normal = executor.submit(() -> complete.completeUploadJob(racing).orElseThrow());

@@ -7,12 +7,15 @@ import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.model.ObservedObject;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.RecoverPreparedUploadJobsResultDto.JobResultDto;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -39,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 class RecoverUploadJobServiceTest {
     private static final Instant PREPARED_AT = Instant.parse("2026-12-01T09:00:00.123456Z");
     private static final Instant COMPLETED_AT = PREPARED_AT.plusSeconds(30);
+    private static final Clock RECOVERY_CLOCK = Clock.fixed(PREPARED_AT, ZoneOffset.UTC);
     private static final String SHA256 = "TEtqO+ExSrhhOL70MU3eAi5gCWDYaJosj4YxgC0g2rY=";
     private static final String OTHER_SHA256 = "A5BYxvLAy0ksUzsKTRTvd8wPeKvMztUofYShogEc+4E=";
 
@@ -54,7 +58,7 @@ class RecoverUploadJobServiceTest {
         }, candidate -> {
             completed.add(candidate);
             return Optional.of(COMPLETED_AT);
-        });
+        }, RECOVERY_CLOCK);
 
         assertEquals("OBJECT_ABSENT", service.recoverUploadJob(job.getJobId()).getStatus().name());
         assertTrue(completed.isEmpty());
@@ -85,7 +89,8 @@ class RecoverUploadJobServiceTest {
         var service = new RecoverUploadJobService(
             new Jobs(job),
             value -> Optional.of(ObservedObject.of(key, size, type, checksum, checksumType)),
-            candidate -> fail("증거가 충분하지 않은 작업을 완료할 수 없습니다")
+            candidate -> fail("증거가 충분하지 않은 작업을 완료할 수 없습니다"),
+            RECOVERY_CLOCK
         );
         var result = service.recoverUploadJob(job.getJobId());
         assertNotEquals("COMPLETED", result.getStatus().name());
@@ -99,7 +104,8 @@ class RecoverUploadJobServiceTest {
         var service = new RecoverUploadJobService(
             new Jobs(legacy),
             key -> fail("관찰에 필요한 준비 메타데이터가 없습니다"),
-            job -> fail("완료할 작업이 없습니다")
+            job -> fail("완료할 작업이 없습니다"),
+            RECOVERY_CLOCK
         );
         assertEquals("MISSING_EXPECTED_METADATA", service.recoverUploadJob(legacy.getJobId()).getStatus().name());
         assertEquals("JOB_NOT_FOUND", service.recoverUploadJob(UUID.randomUUID()).getStatus().name());
@@ -121,16 +127,16 @@ class RecoverUploadJobServiceTest {
         }, candidate -> {
             assertEquals(second, candidate);
             return Optional.of(COMPLETED_AT);
-        });
+        }, RECOVERY_CLOCK);
         var query = GetPreparedUploadJobsRequestDto
             .of(PREPARED_AT, 2, UploadJobCursor.of(PREPARED_AT, UUID.randomUUID()));
         var page = service.recoverPreparedUploadJobs(query);
         assertEquals(List.of(query), jobs.queries);
         assertEquals(
             List.of("OBSERVATION_FAILED", "COMPLETED"),
-            page.getResults().stream().map(result -> result.getStatus().name()).toList()
+            page.getResults().stream().map(JobResultDto::getResult).map(result -> result.getStatus().name()).toList()
         );
-        assertSame(denied, page.getResults().get(0).getFailure());
+        assertSame(denied, page.getResults().get(0).getResult().getFailure());
         assertEquals(second.getJobId(), page.getNextCursor().getJobId());
         assertEquals(PREPARED_AT, page.getNextCursor().getUpdatedAt());
     }
@@ -163,7 +169,7 @@ class RecoverUploadJobServiceTest {
             var service = new RecoverUploadJobService(new Jobs(job), storage::getMediaObjectMetadata, candidate -> {
                 completed.add(candidate);
                 return Optional.of(COMPLETED_AT);
-            });
+            }, RECOVERY_CLOCK);
 
             var result = service.recoverUploadJob(job.getJobId());
             assertEquals(matches ? "COMPLETED" : "METADATA_MISMATCH", result.getStatus().name());

@@ -1,22 +1,31 @@
 package com.louiekury.media.upload.application.service.command;
 
+import com.louiekury.media.shared.MediaUsage;
+import com.louiekury.media.upload.adapter.in.scheduler.UploadRecoverySchedulerAdapter;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.upload.application.model.UploadRecoveryCheckpoint;
 import com.louiekury.media.upload.application.port.in.command.RecheckUploadJobsUseCase;
 import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverPreparedUploadJobsResultDto;
+import com.louiekury.media.upload.application.port.in.dto.RecoverPreparedUploadJobsResultDto.JobResultDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto.Status;
+import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.application.port.out.RecordUploadRecoveryObservationPort;
 import com.louiekury.media.upload.application.port.out.UploadRecoveryCheckpointPort;
+import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobService;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
+import com.louiekury.media.upload.domain.UploadJob;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -143,8 +152,70 @@ class RecheckUploadJobsServiceTest {
     }
 
     @Test
-    @DisplayName("페이지의 보류 사유만 작업별로 기록하고 UTC 재검사 시작 시각을 사용한다")
-    void recordsEachPendingReasonAtPageStart() {
+    @DisplayName("앞 작업의 조회가 오래 걸리면 뒤 작업은 자기 조회가 시작된 시각을 기록한다")
+    void recordsEachJobAtItsOwnRecoveryStart() {
+        var first = recoveryCandidate(FIRST, "first.png");
+        var second = recoveryCandidate(SECOND, "second.png");
+        Instant startedAt = Instant.parse("2026-12-02T10:00:00.123456Z");
+        var currentTime = new AtomicReference<>(startedAt.plusNanos(999));
+        InstantSource timeSource = currentTime::get;
+        Clock clock = timeSource.withZone(ZoneOffset.UTC);
+        var jobs = new GetUploadJobPort() {
+            @Override
+            public Optional<UploadJob> getUploadJob(UUID jobId) {
+                return fail("예약된 재검사는 한 페이지를 읽어야 합니다");
+            }
+
+            @Override
+            public List<UploadJob> getPreparedUploadJobs(GetPreparedUploadJobsRequestDto query) {
+                return List.of(first, second);
+            }
+        };
+        var recovery = new RecoverUploadJobService(jobs, key -> {
+            long elapsedSeconds = first.getObjectKey().equals(key) ? 300 : 60;
+            currentTime.updateAndGet(time -> time.plusSeconds(elapsedSeconds));
+            return Optional.empty();
+        }, job -> fail("객체가 없는 작업은 완료할 수 없습니다"), clock);
+        var recorded = new ArrayList<Observation>();
+        var service = new RecheckUploadJobsService(
+            recovery,
+            new Checkpoints(),
+            (job, reason, time) -> recorded.add(new Observation(job, reason, time)),
+            clock,
+            GRACE,
+            2
+        );
+
+        new UploadRecoverySchedulerAdapter(service).recheckUploadJobs();
+
+        assertEquals(
+            List
+                .of(
+                    new Observation(first.getJobId(), Status.OBJECT_ABSENT, startedAt),
+                    new Observation(second.getJobId(), Status.OBJECT_ABSENT, startedAt.plusSeconds(300))
+                ),
+            recorded
+        );
+    }
+
+    private static UploadJob recoveryCandidate(UploadJobCursor candidate, String key) {
+        return new UploadJob(
+            candidate.getJobId(),
+            key,
+            new UUID(0, 10),
+            MediaUsage.PET_PROFILE,
+            candidate.getUpdatedAt(),
+            candidate.getUpdatedAt(),
+            key,
+            "image/png",
+            8L,
+            "TEtqO+ExSrhhOL70MU3eAi5gCWDYaJosj4YxgC0g2rY="
+        );
+    }
+
+    @Test
+    @DisplayName("작업별 재검사 결과 중 보류 사유만 해당 작업의 관찰로 기록한다")
+    void recordsOnlyPendingReasons() {
         var checkpoints = new Checkpoints();
         var recorded = new ArrayList<Observation>();
         var candidates = List
@@ -165,7 +236,10 @@ class RecheckUploadJobsServiceTest {
         service(
             checkpoints,
             NOW,
-            query -> new RecoverPreparedUploadJobsResultDto(candidates, last),
+            query -> new RecoverPreparedUploadJobsResultDto(
+                candidates.stream().map(result -> new JobResultDto(result, startedAt)).toList(),
+                last
+            ),
             (job, reason, time) -> recorded.add(new Observation(job, reason, time)),
             candidates.size()
         ).recheckUploadJobs();
@@ -197,8 +271,14 @@ class RecheckUploadJobsServiceTest {
             query -> new RecoverPreparedUploadJobsResultDto(
                 List
                     .of(
-                        RecoverUploadJobResultDto.pending(FIRST.getJobId(), Status.OBJECT_ABSENT),
-                        RecoverUploadJobResultDto.pending(SECOND.getJobId(), Status.METADATA_MISMATCH)
+                        new JobResultDto(
+                            RecoverUploadJobResultDto.pending(FIRST.getJobId(), Status.OBJECT_ABSENT),
+                            NOW
+                        ),
+                        new JobResultDto(
+                            RecoverUploadJobResultDto.pending(SECOND.getJobId(), Status.METADATA_MISMATCH),
+                            NOW
+                        )
                     ),
                 SECOND
             ),
@@ -254,7 +334,7 @@ class RecheckUploadJobsServiceTest {
 
     private static RecoverPreparedUploadJobsResultDto pendingPage(UploadJobCursor cursor, Status status) {
         return new RecoverPreparedUploadJobsResultDto(
-            List.of(RecoverUploadJobResultDto.pending(cursor.getJobId(), status)),
+            List.of(new JobResultDto(RecoverUploadJobResultDto.pending(cursor.getJobId(), status), NOW)),
             cursor
         );
     }
