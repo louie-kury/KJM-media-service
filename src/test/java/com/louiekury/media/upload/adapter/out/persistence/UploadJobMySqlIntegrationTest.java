@@ -168,6 +168,110 @@ class UploadJobMySqlIntegrationTest {
         });
     }
 
+    @Test
+    @DisplayName("새 미디어 스키마에 V6를 적용하면 첨부 대상 네 종류만 허용한다")
+    void checksAttachmentTargetsOnFreshSchema() throws Exception {
+        withUploadSchema(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION);
+            verifyAttachmentTargetCheck(db);
+        });
+    }
+
+    @Test
+    @DisplayName("기존 테이블에 대상 CHECK가 없으면 V6가 추가하고 재실행해도 보존한다")
+    void checksAttachmentTargetsOnLegacySchema() throws Exception {
+        withLegacyMedia(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, ACCESS_MIGRATION);
+            verifyAttachmentTargetCheck(db);
+        });
+    }
+
+    @Test
+    @DisplayName("기존 체크 제약이 있는 테이블을 V6가 재실행해도 허용 대상은 유지된다")
+    void checksAttachmentTargetsWithExistingConstraint() throws Exception {
+        withLegacyMedia(db -> {
+            try (var sql = db.createStatement()) {
+                sql.execute("""
+                    ALTER TABLE media_attachment ADD CONSTRAINT chk_attachment_target
+                    CHECK (target_type IN ('PROFILE','POST','PET','CONSULTATION'))
+                    """);
+            }
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, ACCESS_MIGRATION);
+            verifyAttachmentTargetCheck(db);
+        });
+    }
+
+    @Test
+    @DisplayName("기존 파일에 잘못된 연결 유형이 있으면 V6의 첫 DDL 전 중단하고 행을 보존한다")
+    void checksAttachmentTargetsBeforeAnyV6Ddl() throws Exception {
+        withLegacyMedia(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION);
+            try (var sql = db.createStatement()) {
+                assertEquals(1, sql.executeUpdate("UPDATE media_attachment SET target_type='POSTS' WHERE id=51"));
+                verifyRejectedV6(db, "POSTS", false);
+                assertEquals(1, sql.executeUpdate("UPDATE media_attachment SET target_type='post' WHERE id=51"));
+                verifyRejectedV6(db, "post", false);
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("기존 CHECK가 같은 이름이어도 다른 대상 집합을 허용하면 변경 전에 중단한다")
+    void checksAttachmentTargetsRejectsDifferentConstraintDefinition() throws Exception {
+        withLegacyMedia(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION);
+            try (var sql = db.createStatement()) {
+                sql.execute("""
+                    ALTER TABLE media_attachment ADD CONSTRAINT chk_attachment_target
+                    CHECK (target_type IN ('PROFILE','POST','PET','CONSULTATION','POSTS'))
+                    """);
+                verifyRejectedV6(db, "POST", true);
+                assertEquals(1, sql.executeUpdate("UPDATE media_attachment SET target_type='POSTS' WHERE id=51"));
+            }
+        });
+    }
+
+    private static void verifyRejectedV6(Connection db, String expectedTarget, boolean existingCheck)
+        throws SQLException {
+        assertThrows(ScriptStatementFailedException.class, () -> applyMigrations(db, ACCESS_MIGRATION));
+        try (var sql = db.createStatement(); var rows = sql.executeQuery("""
+                    SELECT a.target_type,
+                      EXISTS(SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
+                             AND TABLE_NAME='media' AND COLUMN_NAME='abandoned_at'),
+                      EXISTS(SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE()
+                             AND TABLE_NAME='media_attachment' AND INDEX_NAME='uk_attachment_media'),
+                      EXISTS(SELECT 1 FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE()
+                             AND TABLE_NAME='media_attachment' AND CONSTRAINT_NAME='chk_attachment_target')
+                    FROM media_attachment a WHERE id=51 AND media_id=41
+                    """)) {
+            assertTrue(rows.next());
+            assertEquals(expectedTarget, rows.getString(1));
+            assertFalse(rows.getBoolean(2));
+            assertFalse(rows.getBoolean(3));
+            assertEquals(existingCheck, rows.getBoolean(4));
+        }
+    }
+
+    private static void verifyAttachmentTargetCheck(Connection db) throws SQLException {
+        try (var insert = db.prepareStatement("""
+            INSERT INTO media_attachment (uuid,media_id,target_type,target_uuid,created_at)
+            SELECT UUID(), id, ?, UUID(), UTC_TIMESTAMP() FROM media WHERE uuid=?
+            """)) {
+            for (String type : List.of("PROFILE", "POST", "PET", "CONSULTATION")) {
+                insert.setString(1, type);
+                insert.setString(2, createPostMedia(db, UUID.randomUUID()).toString());
+                assertEquals(1, insert.executeUpdate(), type);
+            }
+            insert.setString(2, createPostMedia(db, UUID.randomUUID()).toString());
+            for (String invalid : List.of("POSTS", "post", "Post")) {
+                insert.setString(1, invalid);
+                var failure = assertThrows(SQLException.class, insert::executeUpdate, invalid);
+                assertEquals(3819, failure.getErrorCode(), invalid);
+                assertTrue(failure.getMessage().contains("chk_attachment_target"), failure.getMessage());
+            }
+        }
+    }
+
     private static UUID createPostMedia(Connection db, UUID owner) throws SQLException {
         UUID id = UUID.randomUUID();
         try (var job = db.prepareStatement("""
@@ -313,6 +417,13 @@ class UploadJobMySqlIntegrationTest {
     }
 
     private static void withLegacyMedia(LegacyMediaCheck check) throws Exception {
+        withUploadSchema(db -> {
+            applyFixture(db, "legacy_media.sql");
+            check.verify(db);
+        });
+    }
+
+    private static void withUploadSchema(LegacyMediaCheck check) throws Exception {
         String url = required("MEDIA_TEST_JDBC_URL");
         String user = required("MEDIA_TEST_DB_USER");
         String password = required("MEDIA_TEST_DB_PASSWORD");
@@ -331,7 +442,6 @@ class UploadJobMySqlIntegrationTest {
                 COMPLETION_MIGRATION
             );
             try (var connection = isolated.getConnection()) {
-                applyFixture(connection, "legacy_media.sql");
                 check.verify(connection);
             }
         } finally {

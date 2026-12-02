@@ -199,7 +199,7 @@ source src/main/resources/db/migration/V5__publish_media.sql;
 
 MySQL에서는 각 DDL 문이 개별 커밋됩니다. 이전 V5가 `upload_job` 변경 뒤에 중단된 DB에도 이 스크립트로 미디어 변경을 이어 적용할 수 있습니다. 이미 V5가 완료된 DB의 재실행은 변경 없이 끝납니다. SQL 오류가 없고 `SHOW CREATE TABLE upload_job;`과 `SHOW CREATE TABLE media;`에서 V5의 컬럼과 제약을 확인한 후 V6로 진행합니다. 첫 `COMPLETED` 행이 생긴 뒤에는 V4 이전 버전이 그 상태를 읽을 수 없습니다. 완료 쓰기를 중단해야 할 경우에는 두 상태를 읽을 수 있는 버전을 유지합니다.
 
-첨부 쓰기를 중지한 상태에서 V6를 적용합니다. 기존 연결 테이블에 한 미디어당 여러 연결이 있으면 사전 검사에서 중단합니다. `v6_preflight_error`와 SQL 오류를 확인하고 충돌하는 연결을 담당자와 검토합니다.
+첨부 쓰기를 중지한 상태에서 V6를 적용합니다. `chk_attachment_target`은 `target_type`으로 정확히 `PROFILE`, `POST`, `PET`, `CONSULTATION` 네 값을 허용합니다. 소문자 등 허용되지 않은 값, 한 미디어의 다중 연결, 비활성 상태이거나 인식할 수 없는 정의의 동명 CHECK가 발견되면 DDL을 실행하기 전에 중단합니다. 기존 행과 제약은 보존됩니다. `v6_preflight_error`와 SQL 오류를 확인하고 해당 행이나 제약을 담당자와 검토합니다.
 
 ```sql
 source src/main/resources/db/migration/V6__media_access.sql;
@@ -207,6 +207,6 @@ SHOW CREATE TABLE media_attachment;
 SHOW CREATE TABLE media;
 ```
 
-`media_attachment`의 `uk_attachment_media`가 `media_id` 한 컬럼의 UNIQUE인지, `media.abandoned_at`이 NULL을 허용하는 DATETIME(6)인지 확인한 뒤 신버전을 시작합니다. 신규 설치에서는 V6가 연결 테이블을 생성합니다. 격리 DB에서는 위 `mysqlTest --rerun`으로 기존 단일 연결 보존, 중복 연결 거절, 연결·포기 경쟁과 반복 포기를 검사합니다.
+V6는 신규 테이블과 제약이 누락된 기존 테이블에 바이너리 비교 CHECK를 추가합니다. 공통 원본의 네 값 IN 조건은 같은 이름의 바이너리 비교 조건으로 교체하며, 이미 같은 바이너리 비교를 수행하는 CHECK는 보존합니다. 위 `SHOW CREATE TABLE` 결과에서 `chk_attachment_target`이 바이너리로 변환한 대상 값과 네 대문자 값을 비교하고 `NOT ENFORCED` 표시가 없는지 확인합니다. `uk_attachment_media`가 `media_id` 한 컬럼의 UNIQUE이고 `media.abandoned_at`이 NULL을 허용하는 DATETIME(6)이면 신버전을 시작합니다. 격리 DB에서는 위 `mysqlTest --rerun`으로 마이그레이션과 연결·포기 경쟁을 검사합니다.
 
 V1에서 생성한 행은 파일명·MIME·크기가 모두 NULL입니다. V4 이전 행의 SHA-256도 NULL입니다. 시간은 UTC 기준이며 마이크로초 정밀도를 사용합니다.
