@@ -2,10 +2,13 @@ package com.louiekury.media.upload.adapter.in.web.exception;
 
 import com.louiekury.media.domain.exception.BusinessException;
 import java.util.Map;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.TransactionException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
@@ -14,9 +17,18 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 
 @RestControllerAdvice
 public class UploadMediaExceptionHandler extends ResponseEntityExceptionHandler {
+    @ExceptionHandler({DataAccessException.class, TransactionException.class})
+    ResponseEntity<Object> handlePersistenceFailure() {
+        return respond(HttpStatus.SERVICE_UNAVAILABLE, "STORAGE_UNAVAILABLE", "미디어 저장 정보를 확인할 수 없습니다.");
+    }
+
     @ExceptionHandler(BusinessException.class)
     ResponseEntity<Object> handleBusinessException(BusinessException exception) {
         return switch (exception.getErrorCode()) {
+            case NOT_FOUND -> respond(HttpStatus.NOT_FOUND, "NOT_FOUND", "미디어를 찾을 수 없습니다.");
+            case MEDIA_IN_USE -> respond(HttpStatus.CONFLICT, "MEDIA_IN_USE", "이미 연결된 미디어입니다.");
+            case MEDIA_ACCESS_UNAVAILABLE ->
+                respond(HttpStatus.SERVICE_UNAVAILABLE, "MEDIA_ACCESS_UNAVAILABLE", "미디어 권한을 확인할 수 없습니다.");
             case INVALID_UPLOAD_INPUT, INVALID_UPLOAD_QUERY, UNSUPPORTED_USAGE, EMPTY_FILE, VALIDATION_READ_ERROR ->
                 invalidInput();
             case UNKNOWN_CONTENT, TYPE_MISMATCH ->
@@ -72,6 +84,9 @@ public class UploadMediaExceptionHandler extends ResponseEntityExceptionHandler 
     }
 
     private static ResponseEntity<Object> respond(HttpStatusCode status, String code, String message) {
-        return ResponseEntity.status(status).body(Map.of("code", code, "message", message));
+        return ResponseEntity
+            .status(status)
+            .cacheControl(CacheControl.noStore())
+            .body(Map.of("code", code, "message", message));
     }
 }

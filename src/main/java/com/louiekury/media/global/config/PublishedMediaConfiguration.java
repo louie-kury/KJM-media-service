@@ -1,0 +1,44 @@
+package com.louiekury.media.global.config;
+
+import com.louiekury.media.domain.exception.BusinessException;
+import com.louiekury.media.domain.exception.ErrorCode;
+import com.louiekury.media.storage.application.port.out.GetMediaObjectPort;
+import com.louiekury.media.storage.application.service.query.GetMediaObjectService;
+import com.louiekury.media.upload.adapter.out.persistence.PublishedMediaAccessPersistenceAdapter;
+import com.louiekury.media.upload.adapter.out.persistence.PublishedMediaJpaRepository;
+import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
+import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
+import com.louiekury.media.upload.application.service.command.AbandonMediaService;
+import com.louiekury.media.upload.application.service.query.GetPublishedMediaService;
+import java.time.Clock;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration(proxyBeanMethods = false)
+public class PublishedMediaConfiguration {
+    @Bean
+    MediaAccessStorePort mediaAccessStore(PublishedMediaJpaRepository repository) {
+        return new PublishedMediaAccessPersistenceAdapter(repository, Clock.systemUTC());
+    }
+
+    @Bean
+    GetPublishedMediaService getPublishedMediaService(
+        MediaAccessStorePort media,
+        ObjectProvider<GetPostMediaAccessPort> posts
+    ) {
+        return new GetPublishedMediaService(media, posts.getIfAvailable(() -> (postId, mediaId, viewerId) -> {
+            throw new BusinessException(ErrorCode.MEDIA_ACCESS_UNAVAILABLE);
+        }));
+    }
+
+    @Bean
+    AbandonMediaService abandonMediaService(MediaAccessStorePort media) {
+        return new AbandonMediaService(media);
+    }
+
+    @Bean
+    GetMediaObjectService getMediaObjectService(GetMediaObjectPort objects) {
+        return new GetMediaObjectService(objects);
+    }
+}

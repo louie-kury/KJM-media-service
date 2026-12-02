@@ -4,8 +4,9 @@ import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.global.adapter.in.web.security.GatewayIdentityFilter;
 import com.louiekury.media.shared.MediaUsage;
+import com.louiekury.media.upload.adapter.in.web.mapper.MediaVoMapper;
 import com.louiekury.media.upload.adapter.in.web.response.ApiResponse;
-import com.louiekury.media.upload.adapter.in.web.response.MediaDetailResponse;
+import com.louiekury.media.upload.adapter.in.web.vo.MediaDetailResponseVo;
 import com.louiekury.media.upload.application.uploadmedia.UploadMediaCommand;
 import com.louiekury.media.upload.application.uploadmedia.UploadMediaUseCase;
 import io.swagger.v3.oas.annotations.Operation;
@@ -22,7 +23,6 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.UUID;
-import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -36,7 +36,6 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 @RestController
-@RequiredArgsConstructor
 @RequestMapping(GatewayIdentityFilter.UPLOAD_PATH)
 public class UploadMediaController {
     private static final String EXTERNAL_COLLECTION = "/media-service/api/media";
@@ -49,10 +48,14 @@ public class UploadMediaController {
 
     private final UploadMediaUseCase uploadMedia;
 
+    public UploadMediaController(UploadMediaUseCase uploadMedia) {
+        this.uploadMedia = uploadMedia;
+    }
+
     @Operation(summary = "미디어 업로드", security = @SecurityRequirement(name = "bearerAuth"))
     @RequestBody(required = true, content = @Content(mediaType = FORM, schema = @Schema(implementation = Parts.class)))
     @PostMapping(consumes = FORM, produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ApiResponse<MediaDetailResponse>> upload(
+    public ResponseEntity<ApiResponse<MediaDetailResponseVo>> upload(
         @Parameter(hidden = true) @RequestPart("file") MultipartFile file,
         @Parameter(hidden = true) @RequestPart("usage") Part usage,
         @RequestHeader("Idempotency-Key") String idempotencyKey,
@@ -67,7 +70,9 @@ public class UploadMediaController {
                 .of(uploaderId, mediaUsage, file.getOriginalFilename(), file.getContentType(), input, idempotencyKey);
             var uploaded = uploadMedia.uploadMedia(command);
             URI location = URI.create(EXTERNAL_COLLECTION + "/" + uploaded.getMediaId());
-            return ResponseEntity.created(location).body(ApiResponse.of(MediaDetailResponse.from(uploaded, location)));
+            return ResponseEntity
+                .created(location)
+                .body(ApiResponse.of(MediaVoMapper.toMediaDetailResponseVo(uploaded, location)));
         } catch (IOException error) {
             throw new BusinessException(ErrorCode.VALIDATION_READ_ERROR, error);
         }

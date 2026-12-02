@@ -23,12 +23,19 @@ public class GatewayIdentityFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !HttpMethod.POST.matches(request.getMethod());
+        return !(HttpMethod.POST.matches(request.getMethod()) || HttpMethod.DELETE.matches(request.getMethod())
+            || HttpMethod.GET.matches(request.getMethod()) || HttpMethod.HEAD.matches(request.getMethod()));
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
         throws ServletException, IOException {
+        boolean read = HttpMethod.GET.matches(request.getMethod()) || HttpMethod.HEAD.matches(request.getMethod());
+        if (read && request.getHeader("X-Account-Id") == null && request.getHeader("X-Internal-Token") == null
+            && request.getHeader("Authorization") == null) {
+            chain.doFilter(request, response);
+            return;
+        }
         Optional<UUID> accountId = verifier
             .verify(singleHeader(request, "X-Account-Id"), singleHeader(request, "X-Internal-Token"));
         if (accountId.isEmpty()) {
