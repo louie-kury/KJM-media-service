@@ -97,7 +97,7 @@ Java 서식은 `src/main/java`와 `src/test/java`에 적용합니다. `.\gradlew
 
 현재 적용된 줄 길이 예외는 0건입니다. 나눌 수 없는 URL이나 외부 계약값에 예외가 필요하면 [Checkstyle 예외 목록](gradle/quality/checkstyle/suppressions.xml)에 파일 하나를 특정하는 경로 정규식(`^`·`$` 사용)과 정확한 줄 번호 하나를 지정합니다. 검사 클래스는 `checks="^com\.puppycrawl\.tools\.checkstyle\.checks\.sizes\.LineLengthCheck$"`로 제한합니다. 값과 줄을 나눌 수 없는 이유를 주석에 적고, 앞뒤 줄의 길이 위반이 계속 검출되는지 확인합니다.
 
-실제 MySQL 통합 테스트는 일반 `test`에서 제외되며 별도로 실행합니다. 테스트는 접속한 서버에 임의 이름의 `media_test_...` 데이터베이스를 생성하고 그 안에서 마이그레이션과 테이블 읽기·쓰기 등을 실행한 뒤 데이터베이스를 삭제합니다. **애플리케이션 데이터가 없는 격리된 테스트 전용 MySQL 서버**를 사용하세요. 테스트 계정에는 해당 임시 데이터베이스의 `CREATE`·`DROP`과 내부 테이블 생성·조회·삽입 등 테스트에 필요한 권한이 필요합니다. 강제 종료 등으로 정리가 중단되면 임시 데이터베이스가 남을 수 있습니다.
+실제 MySQL 통합 테스트는 일반 `test`에서 제외되며 별도로 실행합니다. 테스트는 접속한 서버에 임의 이름의 `media_test_...` 데이터베이스를 생성하고 마이그레이션과 데이터 접근을 검증한 뒤 삭제합니다. **애플리케이션 데이터가 없는 격리된 테스트 전용 MySQL 서버**를 사용하세요. 테스트 연결 계정에는 임시 DB의 생성·삭제와 데이터·스키마 변경 권한, `performance_schema.session_variables` 조회 권한, 뷰 조회용 임시 계정의 생성·삭제 및 뷰 `SELECT` 부여 권한이 필요합니다. 강제 종료 시 임시 DB나 계정이 남을 수 있습니다.
 
 필수 환경 변수는 `MEDIA_TEST_JDBC_URL`, `MEDIA_TEST_DB_USER`, `MEDIA_TEST_DB_PASSWORD`입니다. JDBC URL에 기존 데이터베이스 이름은 선택 사항입니다. 예를 들어 이름이 없는 `jdbc:mysql://127.0.0.1:3306/` 또는 기존 데이터베이스를 지정한 `jdbc:mysql://127.0.0.1:3306/mysql`을 사용할 수 있습니다. 아래 예시의 주소와 사용자 이름은 테스트 환경에 맞게 바꾸세요. 비밀번호는 입력 중 화면에 표시되지 않으며, 기존 프로세스 환경 변수는 실행 후 복원합니다.
 
@@ -124,7 +124,7 @@ try {
 }
 ```
 
-`mysqlTest`는 Spring Boot 4 애플리케이션과 격리 MySQL을 사용합니다. V1 행을 만든 뒤 V2~V5를 적용해 기존 행과 조회 순서가 보존되는지 확인합니다. 실제 MySQL과 S3 출력 포트 대역을 연결해 DB 커밋 순서, 완료 갱신 경쟁, 완료 커밋 롤백과 응답 유실을 검사합니다. 결과는 `build/reports/tests/mysqlTest/index.html`에서 확인합니다. 필수 환경 변수 누락이나 연결·권한 오류가 발생하면 테스트는 실패합니다.
+`mysqlTest`는 Spring Boot 4 애플리케이션과 격리 MySQL을 사용합니다. V1 행을 만든 뒤 V2~V5를 적용해 기존 행과 조회 순서가 보존되는지 확인합니다. 실제 MySQL과 S3 출력 포트 대역을 연결해 DB 커밋 순서, 완료 갱신 경쟁, 완료 커밋 롤백과 응답 유실을 검사합니다. V8에서는 24시간 경계, 관찰 결과 저장 경쟁, 완료 건 제외와 운영 계정의 권한을 검사합니다. 결과는 `build/reports/tests/mysqlTest/index.html`에서 확인합니다. 필수 환경 변수 누락이나 연결·권한 오류가 발생하면 테스트는 실패합니다.
 
 `MEDIA_TEST_S3_ENDPOINT`는 별도 프로세스로 띄운 테스트 전용 S3Mock의 `http://127.0.0.1:<포트>` 주소입니다. 조합 검사는 이 주소에 임시 버킷을 만들고 실제 격리 MySQL과 함께 업로드·복구를 실행합니다. 주소를 비워 두면 조합 검사만 건너뜁니다. `s3MockTest`는 자체 S3Mock을 실행합니다.
 
@@ -165,7 +165,7 @@ JPEG, PNG, WebP 및 게시글용 MP4의 기본 식별 정보와 실제 읽은 �
 
 ### 업로드 자동 재검사
 
-스케줄러는 기본 비활성화입니다. 아래 V7을 수동 적용한 뒤 미디어 인스턴스 한 곳에서 `MEDIA_UPLOAD_RECOVERY_ENABLED=true`로 활성화합니다. 중지할 때는 `false`로 바꾸고 재시작합니다. V7 테이블에 저장된 검사 위치는 재활성화할 때 재사용합니다.
+스케줄러는 기본 비활성화입니다. 아래 V7과 V8을 수동 적용한 뒤 미디어 인스턴스 한 곳에서 `MEDIA_UPLOAD_RECOVERY_ENABLED=true`로 활성화합니다. 중지할 때는 `false`로 바꾸고 재시작합니다. V7 테이블에 저장된 검사 위치는 재활성화할 때 재사용합니다.
 
 | 환경 변수 | 기본값 | 동작 |
 | --- | --- | --- |
@@ -174,13 +174,36 @@ JPEG, PNG, WebP 및 게시글용 MP4의 기본 식별 정보와 실제 읽은 �
 | `MEDIA_UPLOAD_RECOVERY_PAGE_SIZE` | `20` | 한 번에 읽는 후보 수. 허용 범위는 1~100 |
 | `MEDIA_UPLOAD_RECOVERY_GRACE_PERIOD` | `1m` | `0ms` 이상. 새 순회는 시작 시각에서 이 시간을 뺀 기준 시각 이하의 작업을 확인합니다. 활성화한 서비스가 시작될 때 계산한 UTC 기준 시각은 MySQL `DATETIME(6)` 범위에 있어야 합니다. |
 
-자동 재검사는 S3 객체를 관찰해 확인된 작업의 내부 완료만 기록합니다. 사용자는 동일한 `Idempotency-Key`로 업로드를 재시도해 공개 미디어 ID를 받습니다. 페이지 조회에 실패하면 같은 위치에서 다시 시작하고, 개별 객체가 보류된 경우에는 다음 순회에서 다시 확인합니다. 실제 AWS 및 팀 Auth·Gateway 경유 연동은 별도로 확인합니다.
+자동 재검사는 S3 객체를 관찰해 확인된 작업의 내부 완료를 기록합니다. 사용자는 동일한 `Idempotency-Key`로 업로드를 재시도해 공개 미디어 ID를 받습니다. 페이지 조회에 실패하면 같은 위치에서 다시 시작하고, 개별 객체가 보류된 경우에는 다음 순회에서 다시 확인합니다. 보류 사유는 최근 자동 재검사 시각과 함께 작업별로 저장합니다. 사유 저장이 실패해도 기존 재검사와 검사 위치 갱신은 이어집니다. 실제 AWS 및 팀 Auth·Gateway 경유 연동은 별도로 확인합니다.
 
 내부 읽기 포트는 객체 키로 S3 파일을 스트림으로 반환합니다. 호출자는 읽기 완료·중단·실패 시 스트림을 닫아야 하며, 완료 전 닫으면 남은 다운로드를 중단합니다. 요청 중 객체 부재와 저장소 장애는 구분하고, 스트림을 받은 뒤 읽기 오류는 IOException으로 전달합니다. 공개 파일 HTTP 경로는 공통 접근 판정 후 이 스트림을 엽니다.
 
+### 장기 보류 업로드 운영 조회
+
+미디어 서비스 운영 담당자는 V8의 읽기 전용 DB 뷰로 하루 한 번 장기 보류 작업을 확인합니다. 최초 준비 시각부터 UTC 기준으로 24시간 이상 지난 `PREPARED` 작업이 표시되며, `COMPLETED`가 되면 이후 조회에서 빠집니다. 조회는 DB에서 수행하며 HTTP 경로는 제공하지 않습니다.
+
+뷰에 `SELECT` 권한을 받은 운영 계정으로 대상 DB에 접속해 실행합니다. 조회 세션의 시간대는 숫자로 된 UTC 오프셋이어야 하므로 먼저 `+00:00`을 설정합니다. 정상 조회의 0건과 접속·권한·SQL 오류를 구분해 기록합니다.
+
+```sql
+SET SESSION time_zone = '+00:00';
+SELECT job_uuid, created_at, last_rechecked_at, reason
+FROM long_pending_upload_job
+ORDER BY created_at, job_uuid
+LIMIT 100;
+```
+
+결과에는 작업 UUID, 최초 준비 시각, 최근 자동 재검사 시작 시각, 사유만 표시합니다. 자동 재검사 기록이 없으면 `last_rechecked_at`은 `NULL`입니다. 조사 내용은 작업 UUID로 묶습니다.
+
+| 사유 | 확인할 내용 |
+| --- | --- |
+| `NOT_OBSERVED` | 저장된 재검사 결과가 없습니다. 스케줄러 활성화 여부와 최근 처리 로그를 확인합니다. |
+| `STORAGE_REJECTED` | 저장소의 PUT 거절이 확인된 작업입니다. 업로드 거절 건으로 분류합니다. |
+| `OBJECT_ABSENT`, `MISSING_EXPECTED_METADATA`, `MISSING_OBJECT_METADATA`, `METADATA_MISMATCH`, `OBSERVATION_FAILED` | 객체가 없거나, 검증 정보가 없거나 일치하지 않거나, S3 조회가 실패한 경우입니다. 원인을 저장소 담당과 확인합니다. |
+| `COMPLETION_CONFLICT`, `COMPLETION_FAILED` | 완료 조건 충돌 또는 DB 완료 처리 실패입니다. 미디어 서비스 담당자가 같은 작업 UUID의 재검사 결과를 확인합니다. |
+
 ## MySQL 마이그레이션
 
-마이그레이션은 수동입니다. 빈 DB에서는 V1부터 V7까지 순서대로 적용하고 기존 DB에서는 아직 적용하지 않은 마이그레이션을 순서대로 적용합니다. 저장소 루트에서 MySQL 클라이언트를 실행하고 대상 DB를 선택한 뒤 필요한 줄을 입력합니다.
+마이그레이션은 수동입니다. 빈 DB에서는 V1부터 V8까지 순서대로 적용하고 기존 DB에서는 아직 적용하지 않은 마이그레이션을 순서대로 적용합니다. 저장소 루트의 MySQL 클라이언트에서 대상 DB를 선택합니다. V8은 아래 배치 명령으로 적용합니다.
 
 ```sql
 source src/main/resources/db/migration/V1__create_upload_job.sql;
@@ -228,6 +251,34 @@ V6는 신규 테이블과 제약이 누락된 기존 테이블에 바이너리 �
 source src/main/resources/db/migration/V7__upload_recovery_checkpoint.sql;
 SELECT id, version, cutoff_at, cursor_updated_at, cursor_job_uuid
 FROM upload_recovery_checkpoint WHERE id = 1;
+```
+
+V8을 적용하기 전에 `performance_schema`가 활성화되어 있고 `sysdate-is-now`가 비활성화되어 있는지 전용 배포 세션에서 확인합니다. 아래 두 결과가 모두 `1`이어야 합니다. 뷰는 세션의 UTC 오프셋을 읽고, 세션 시각이 실제 서버 시각보다 앞서는 경우에는 서버 시각으로 24시간 경계를 제한합니다.
+
+```sql
+SET SESSION time_zone = '+00:00';
+SELECT @@performance_schema = 1 AND EXISTS (
+    SELECT 1 FROM performance_schema.session_variables
+    WHERE VARIABLE_NAME = 'time_zone' AND VARIABLE_VALUE = '+00:00'
+) AS session_zone_available;
+SET SESSION timestamp = 1704067200;
+SELECT SYSDATE(6) > UTC_TIMESTAMP(6) AS independent_server_clock;
+SET SESSION timestamp = DEFAULT;
+```
+
+V8을 실행하는 배포 DB 계정이 뷰의 `DEFINER`가 됩니다. 배포 이후에도 유지할 계정을 사용하고, 스키마 변경·뷰 생성 및 교체 권한과 `upload_job`, `performance_schema.session_variables`의 `SELECT` 권한을 부여합니다. 첫 SQL 오류에 멈추도록 MySQL 배치 모드에서 `--force` 없이 실행합니다. 예시의 로그인 경로와 대상 DB는 운영 환경 값으로 바꿉니다.
+
+```powershell
+Get-Content -Raw src/main/resources/db/migration/V8__long_pending_upload_observation.sql |
+    mysql --login-path=media-migration --batch --database=svc_media
+```
+
+테이블 변경이 끝난 뒤 뷰 생성에서 실패하면 오류 원인을 해결하고 같은 배포 계정으로 V8을 다시 실행합니다. 테이블을 변경한 SQL과 함께 기록한 컬럼 표식을 확인해 이미 반영된 변경을 건너뜁니다. `SHOW CREATE VIEW long_pending_upload_job`으로 의도한 `DEFINER`를 확인하고 배포 후에도 해당 계정과 조회 권한을 유지합니다.
+
+운영 담당자 계정을 준비한 뒤 아래처럼 이 뷰의 `SELECT`만 부여합니다. 예시의 스키마와 계정은 운영 환경 값으로 바꿉니다. 운영 계정으로 [장기 보류 업로드 운영 조회](#장기-보류-업로드-운영-조회)가 정상 실행되는지 확인한 뒤 스케줄러를 활성화합니다.
+
+```sql
+GRANT SELECT ON svc_media.long_pending_upload_job TO 'media_ops'@'ops_host';
 ```
 
 V1에서 생성한 행은 파일명·MIME·크기가 모두 NULL입니다. V4 이전 행의 SHA-256도 NULL입니다. 시간은 UTC 기준이며 마이크로초 정밀도를 사용합니다.

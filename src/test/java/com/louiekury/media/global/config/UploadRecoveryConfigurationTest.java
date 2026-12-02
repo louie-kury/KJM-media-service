@@ -3,10 +3,12 @@ package com.louiekury.media.global.config;
 import com.louiekury.media.upload.adapter.in.scheduler.UploadRecoverySchedulerAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.entity.UploadRecoveryCheckpointEntity;
 import com.louiekury.media.upload.adapter.out.mysql.repository.UploadRecoveryCheckpointRepository;
+import com.louiekury.media.upload.adapter.out.persistence.UploadJobJpaRepository;
 import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceMapper;
 import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverPreparedUploadJobsResultDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto;
+import com.louiekury.media.upload.application.port.out.RecordUploadRecoveryObservationPort;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
 import java.lang.reflect.Proxy;
 import java.util.List;
@@ -80,6 +82,7 @@ class UploadRecoveryConfigurationTest {
             context.refresh();
 
             assertNotNull(context.getBean(UploadRecoverySchedulerAdapter.class));
+            assertNotNull(context.getBean(RecordUploadRecoveryObservationPort.class));
             var query = queries.poll(10, TimeUnit.SECONDS);
             assertNotNull(query, "스케줄러가 첫 페이지를 호출해야 합니다");
             assertEquals(100, query.getLimit());
@@ -118,12 +121,25 @@ class UploadRecoveryConfigurationTest {
         context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test", properties));
         context.register(UploadRecoveryConfiguration.class);
         context.registerBean(UploadJobPersistenceMapper.class);
+        context.registerBean(UploadJobJpaRepository.class, UploadRecoveryConfigurationTest::uploadJobRepository);
         context
             .registerBean(
                 UploadRecoveryCheckpointRepository.class,
                 UploadRecoveryConfigurationTest::checkpointRepository
             );
         return context;
+    }
+
+    private static UploadJobJpaRepository uploadJobRepository() {
+        var type = UploadJobJpaRepository.class;
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (proxy, method, args) -> {
+            return switch (method.getName()) {
+                case "toString" -> "Test upload job repository";
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "equals" -> proxy == args[0];
+                default -> fail("예상하지 못한 업로드 작업 호출: " + method.getName());
+            };
+        }));
     }
 
     private static UploadRecoveryCheckpointRepository checkpointRepository() {

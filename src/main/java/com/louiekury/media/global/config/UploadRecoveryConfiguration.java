@@ -2,10 +2,13 @@ package com.louiekury.media.global.config;
 
 import com.louiekury.media.upload.adapter.in.scheduler.UploadRecoverySchedulerAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.UploadRecoveryCheckpointAdapter;
+import com.louiekury.media.upload.adapter.out.mysql.UploadRecoveryObservationAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.mapper.UploadRecoveryCheckpointMapper;
 import com.louiekury.media.upload.adapter.out.mysql.repository.UploadRecoveryCheckpointRepository;
+import com.louiekury.media.upload.adapter.out.persistence.UploadJobJpaRepository;
 import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceMapper;
 import com.louiekury.media.upload.application.port.in.command.RecheckUploadJobsUseCase;
+import com.louiekury.media.upload.application.port.out.RecordUploadRecoveryObservationPort;
 import com.louiekury.media.upload.application.port.out.UploadRecoveryCheckpointPort;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.application.service.command.RecheckUploadJobsService;
@@ -31,15 +34,25 @@ public class UploadRecoveryConfiguration {
     }
 
     @Bean
+    RecordUploadRecoveryObservationPort uploadRecoveryObservation(
+        UploadJobJpaRepository repository,
+        UploadJobPersistenceMapper jobs
+    ) {
+        return new UploadRecoveryObservationAdapter(repository, jobs);
+    }
+
+    @Bean
     RecheckUploadJobsUseCase recheckUploadJobsService(
         RecoverUploadJobUseCase recovery,
         UploadRecoveryCheckpointPort checkpoints,
+        RecordUploadRecoveryObservationPort observations,
         @Value("${media.upload-recovery.grace-period:1m}") String gracePeriod,
         @Value("${media.upload-recovery.page-size:20}") int pageSize
     ) {
         return new RecheckUploadJobsService(
             recovery,
             checkpoints,
+            observations,
             Clock.systemUTC(),
             DurationStyle.detectAndParse(gracePeriod),
             pageSize

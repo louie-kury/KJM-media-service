@@ -6,7 +6,9 @@ import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.upload.application.model.UploadRecoveryCheckpoint;
 import com.louiekury.media.upload.application.port.in.command.RecheckUploadJobsUseCase;
 import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto.Status;
+import com.louiekury.media.upload.application.port.out.RecordUploadRecoveryObservationPort;
 import com.louiekury.media.upload.application.port.out.UploadRecoveryCheckpointPort;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
 import java.time.Clock;
@@ -27,6 +29,7 @@ public class RecheckUploadJobsService implements RecheckUploadJobsUseCase {
 
     private final RecoverUploadJobUseCase recovery;
     private final UploadRecoveryCheckpointPort checkpoints;
+    private final RecordUploadRecoveryObservationPort observations;
     private final Clock clock;
     private final Duration gracePeriod;
     private final int pageSize;
@@ -34,12 +37,14 @@ public class RecheckUploadJobsService implements RecheckUploadJobsUseCase {
     public RecheckUploadJobsService(
         RecoverUploadJobUseCase recovery,
         UploadRecoveryCheckpointPort checkpoints,
+        RecordUploadRecoveryObservationPort observations,
         Clock clock,
         Duration gracePeriod,
         int pageSize
     ) {
         this.recovery = Objects.requireNonNull(recovery);
         this.checkpoints = Objects.requireNonNull(checkpoints);
+        this.observations = Objects.requireNonNull(observations);
         this.clock = Objects.requireNonNull(clock);
         this.gracePeriod = Objects.requireNonNull(gracePeriod);
         if (gracePeriod.isNegative()) {
@@ -67,6 +72,7 @@ public class RecheckUploadJobsService implements RecheckUploadJobsUseCase {
         }
         try {
             var query = GetPreparedUploadJobsRequestDto.of(checkpoint.getCutoff(), pageSize, checkpoint.getCursor());
+            Instant observedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
             var page = recovery.recoverPreparedUploadJobs(query);
             var results = page.getResults();
             var nextCursor = page.getNextCursor();
@@ -74,7 +80,10 @@ public class RecheckUploadJobsService implements RecheckUploadJobsUseCase {
                 throw new IllegalStateException("Recovery page and cursor are inconsistent");
             }
             var counts = new EnumMap<Status, Integer>(Status.class);
-            results.forEach(result -> counts.merge(result.getStatus(), 1, Integer::sum));
+            for (var result : results) {
+                counts.merge(result.getStatus(), 1, Integer::sum);
+                recordObservation(result, observedAt);
+            }
             boolean saved = saveCheckpoint(checkpoint, results.isEmpty() ? null : checkpoint.getCutoff(), nextCursor);
             LOG
                 .info(
@@ -89,6 +98,23 @@ public class RecheckUploadJobsService implements RecheckUploadJobsUseCase {
                 .error(
                     "업로드 재검사 페이지 처리에 실패했습니다. version={}, failureType={}",
                     checkpoint.getVersion(),
+                    failure.getClass().getSimpleName()
+                );
+        }
+    }
+
+    private void recordObservation(RecoverUploadJobResultDto result, Instant observedAt) {
+        Status status = result.getStatus();
+        if (status == Status.COMPLETED || status == Status.JOB_NOT_FOUND || status == Status.STORAGE_REJECTED) {
+            return;
+        }
+        try {
+            observations.record(result.getJobId(), status, observedAt);
+        } catch (RuntimeException failure) {
+            LOG
+                .warn(
+                    "업로드 재검사 결과 저장에 실패했습니다. jobId={}, failureType={}",
+                    result.getJobId(),
                     failure.getClass().getSimpleName()
                 );
         }
