@@ -1,4 +1,4 @@
-package com.louiekury.media.upload.application.uploadmedia;
+package com.louiekury.media.upload.application.port.in.dto;
 
 import com.louiekury.media.shared.MediaUsage;
 import java.io.InputStream;
@@ -9,7 +9,7 @@ import lombok.RequiredArgsConstructor;
 
 @Getter
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
-public class UploadMediaCommand {
+public class UploadMediaRequestDto {
     private final UUID uploaderId;
     private final MediaUsage usage;
     private final String fileName;
@@ -17,7 +17,7 @@ public class UploadMediaCommand {
     private final InputStream input;
     private final String idempotencyKey;
 
-    public static UploadMediaCommand of(
+    public static UploadMediaRequestDto of(
         UUID uploaderId,
         MediaUsage usage,
         String fileName,
@@ -25,6 +25,6 @@ public class UploadMediaCommand {
         InputStream input,
         String idempotencyKey
     ) {
-        return new UploadMediaCommand(uploaderId, usage, fileName, contentType, input, idempotencyKey);
+        return new UploadMediaRequestDto(uploaderId, usage, fileName, contentType, input, idempotencyKey);
     }
 }

@@ -2,6 +2,7 @@ package com.louiekury.media.validation.application.createmediavalidation;
 
 import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.shared.MediaUsage;
+import com.louiekury.media.validation.application.port.in.dto.CreateMediaValidationRequestDto;
 import com.louiekury.media.validation.application.port.out.GetMediaContentTypePort;
 import com.louiekury.media.validation.application.service.MediaValidationException;
 import com.louiekury.media.validation.domain.ValidationFailure;
@@ -28,7 +29,7 @@ class CreateMediaValidationServiceTest {
 
         var result = validation
             .createMediaValidation(
-                CreateMediaValidationCommand
+                CreateMediaValidationRequestDto
                     .of(MediaUsage.POST_ATTACHMENT, "sample.png", "image/png", new ByteArrayInputStream(bytes), output)
             );
 
@@ -45,7 +46,7 @@ class CreateMediaValidationServiceTest {
 
         var result = validation
             .createMediaValidation(
-                CreateMediaValidationCommand
+                CreateMediaValidationRequestDto
                     .of(
                         MediaUsage.POST_ATTACHMENT,
                         "sample.png",
@@ -60,7 +61,7 @@ class CreateMediaValidationServiceTest {
             MediaValidationException.class,
             () -> validation
                 .createMediaValidation(
-                    CreateMediaValidationCommand
+                    CreateMediaValidationRequestDto
                         .of(
                             MediaUsage.POST_ATTACHMENT,
                             "sample.png",
@@ -83,7 +84,7 @@ class CreateMediaValidationServiceTest {
             MediaValidationException.class,
             () -> validation
                 .createMediaValidation(
-                    CreateMediaValidationCommand
+                    CreateMediaValidationRequestDto
                         .of(
                             MediaUsage.POST_ATTACHMENT,
                             "sample.png",

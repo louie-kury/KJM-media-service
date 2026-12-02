@@ -3,6 +3,7 @@ package com.louiekury.media.upload.application.createuploadjob;
 import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.upload.application.UploadJobValidator;
+import com.louiekury.media.upload.application.port.in.dto.CreateUploadJobRequestDto;
 import com.louiekury.media.upload.application.port.out.CreateUploadJobPort;
 import com.louiekury.media.upload.domain.UploadJob;
 import lombok.NonNull;
@@ -14,7 +15,7 @@ public class CreateUploadJobService implements CreateUploadJobUseCase {
     private final CreateUploadJobPort port;
 
     @Override
-    public void createUploadJob(CreateUploadJobCommand command) {
+    public void createUploadJob(CreateUploadJobRequestDto command) {
         if (command == null) {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "command is required");
         }

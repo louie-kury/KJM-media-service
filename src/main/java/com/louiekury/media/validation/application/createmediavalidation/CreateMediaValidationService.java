@@ -4,6 +4,8 @@ import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.shared.MediaUsage;
+import com.louiekury.media.validation.application.port.in.dto.CreateMediaValidationRequestDto;
+import com.louiekury.media.validation.application.port.in.dto.CreateMediaValidationResultDto;
 import com.louiekury.media.validation.application.port.out.GetMediaContentTypePort;
 import com.louiekury.media.validation.application.service.MediaValidationException;
 import com.louiekury.media.validation.domain.ValidationFailure;
@@ -21,7 +23,7 @@ public class CreateMediaValidationService implements CreateMediaValidationUseCas
     private final GetMediaContentTypePort detector;
 
     @Override
-    public CreateMediaValidationResult createMediaValidation(CreateMediaValidationCommand command) {
+    public CreateMediaValidationResultDto createMediaValidation(CreateMediaValidationRequestDto command) {
         if (command == null) {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "command is required");
         }
@@ -102,7 +104,7 @@ public class CreateMediaValidationService implements CreateMediaValidationUseCas
         if (mp4 != null && mp4.result().isEmpty()) {
             throw new MediaValidationException(ValidationFailure.UNKNOWN_CONTENT);
         }
-        return CreateMediaValidationResult.of(filenameType, sizeBytes);
+        return CreateMediaValidationResultDto.of(filenameType, sizeBytes);
     }
 
     private static int read(InputStream input, byte[] buffer, int offset, int length) {

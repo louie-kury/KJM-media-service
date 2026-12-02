@@ -1,4 +1,4 @@
-package com.louiekury.media.upload.application.uploadmedia;
+package com.louiekury.media.upload.application.port.in.dto;
 
 import com.louiekury.media.shared.MediaUsage;
 import java.time.Instant;
@@ -9,7 +9,7 @@ import lombok.RequiredArgsConstructor;
 
 @Getter
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
-public class UploadMediaResult {
+public class UploadMediaResultDto {
     private final UUID mediaId;
     private final String fileName;
     private final String contentType;
@@ -17,7 +17,7 @@ public class UploadMediaResult {
     private final MediaUsage usage;
     private final Instant createdAt;
 
-    public static UploadMediaResult of(
+    public static UploadMediaResultDto of(
         UUID mediaId,
         String fileName,
         String contentType,
@@ -25,6 +25,6 @@ public class UploadMediaResult {
         MediaUsage usage,
         Instant createdAt
     ) {
-        return new UploadMediaResult(mediaId, fileName, contentType, fileSizeBytes, usage, createdAt);
+        return new UploadMediaResultDto(mediaId, fileName, contentType, fileSizeBytes, usage, createdAt);
     }
 }

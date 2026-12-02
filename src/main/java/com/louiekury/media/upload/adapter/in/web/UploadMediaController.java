@@ -7,7 +7,6 @@ import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.upload.adapter.in.web.mapper.MediaVoMapper;
 import com.louiekury.media.upload.adapter.in.web.response.ApiResponse;
 import com.louiekury.media.upload.adapter.in.web.vo.MediaDetailResponseVo;
-import com.louiekury.media.upload.application.uploadmedia.UploadMediaCommand;
 import com.louiekury.media.upload.application.uploadmedia.UploadMediaUseCase;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -66,9 +65,15 @@ public class UploadMediaController {
         MediaUsage mediaUsage = parseUsage(usage);
 
         try (var input = file.getInputStream()) {
-            var command = UploadMediaCommand
-                .of(uploaderId, mediaUsage, file.getOriginalFilename(), file.getContentType(), input, idempotencyKey);
-            var uploaded = uploadMedia.uploadMedia(command);
+            var requestDto = MediaVoMapper.toUploadMediaRequestDto(
+                uploaderId,
+                mediaUsage,
+                file.getOriginalFilename(),
+                file.getContentType(),
+                input,
+                idempotencyKey
+            );
+            var uploaded = uploadMedia.uploadMedia(requestDto);
             URI location = URI.create(EXTERNAL_COLLECTION + "/" + uploaded.getMediaId());
             return ResponseEntity
                 .created(location)

@@ -6,6 +6,7 @@ import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.upload.adapter.out.persistence.UploadJobJpaRepository;
 import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceAdapter;
 import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceMapper;
+import com.louiekury.media.upload.application.port.in.dto.CreateUploadJobRequestDto;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.sql.SQLException;
@@ -191,8 +192,8 @@ class CreateUploadJobTransactionIntegrationTest {
         );
     }
 
-    private CreateUploadJobCommand command() {
-        return CreateUploadJobCommand
+    private CreateUploadJobRequestDto command() {
+        return CreateUploadJobRequestDto
             .of(UUID.randomUUID(), "key", UUID.randomUUID(), MediaUsage.PET_PROFILE, CUTOFF, CUTOFF, null, null, null);
     }
 }

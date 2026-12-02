@@ -3,8 +3,8 @@ package com.louiekury.media.upload.adapter.out.persistence;
 import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.shared.MediaUsage;
+import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import com.louiekury.media.upload.application.port.out.PublishMediaPort;
-import com.louiekury.media.upload.application.uploadmedia.UploadMediaResult;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -26,7 +26,7 @@ public class PublishedMediaPersistenceAdapter implements PublishMediaPort {
     private final Clock clock;
 
     @Override
-    public UploadMediaResult publishCompletedUpload(UUID jobId) {
+    public UploadMediaResultDto publishCompletedUpload(UUID jobId) {
         byte[] jobIdBytes = mapper.toBytes(jobId);
         Optional<PublishedMediaJpaEntity> existing = retrieve(jobIdBytes);
         if (existing.isPresent()) {
@@ -56,8 +56,8 @@ public class PublishedMediaPersistenceAdapter implements PublishMediaPort {
         }
     }
 
-    private static UploadMediaResult toResult(PublishedMediaJpaEntity entity) {
-        return UploadMediaResult
+    private static UploadMediaResultDto toResult(PublishedMediaJpaEntity entity) {
+        return UploadMediaResultDto
             .of(
                 UUID.fromString(entity.getUuid()),
                 entity.getFileName(),

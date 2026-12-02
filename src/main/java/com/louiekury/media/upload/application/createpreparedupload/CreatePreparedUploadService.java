@@ -2,14 +2,16 @@ package com.louiekury.media.upload.application.createpreparedupload;
 
 import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
-import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageCommand;
-import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageResult;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
+import com.louiekury.media.storage.application.port.in.dto.CreateMediaStorageRequestDto;
+import com.louiekury.media.storage.application.port.in.dto.CreateMediaStorageResultDto;
 import com.louiekury.media.upload.application.PreparedUploadException;
 import com.louiekury.media.upload.application.UploadJobValidator;
 import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJobUseCase;
-import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobCommand;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
+import com.louiekury.media.upload.application.port.in.dto.CreatePreparedUploadRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.CreatePreparedUploadResultDto;
+import com.louiekury.media.upload.application.port.in.dto.CreateUploadJobRequestDto;
 import com.louiekury.media.upload.application.port.out.UploadRequestPort;
 import com.louiekury.media.upload.domain.UploadJob;
 import java.time.Clock;
@@ -61,7 +63,7 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
     }
 
     @Override
-    public CreatePreparedUploadResult createPreparedUpload(CreatePreparedUploadCommand command) {
+    public CreatePreparedUploadResultDto createPreparedUpload(CreatePreparedUploadRequestDto command) {
         if (command == null) {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT, "command is required");
         }
@@ -77,9 +79,9 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
         String key = keyPrefix + UUID.randomUUID();
         var attempt = new PreparationAttempt();
         try {
-            CreateMediaStorageCommand storageCommand = CreateMediaStorageCommand
+            CreateMediaStorageRequestDto storageCommand = CreateMediaStorageRequestDto
                 .of(command.getUsage(), command.getFileName(), command.getContentType(), command.getInput(), key);
-            CreateMediaStorageResult stored = storage.createMediaStorage(storageCommand, validated -> {
+            CreateMediaStorageResultDto stored = storage.createMediaStorage(storageCommand, validated -> {
                 Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
                 UUID jobId = UUID.randomUUID();
                 String contentType = validated.getType().getMimeType();
@@ -108,7 +110,7 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
             Instant completedAt = completion
                 .completeUploadJob(attempt.job)
                 .orElseThrow(() -> new BusinessException(ErrorCode.UPLOAD_JOB_COMPLETION_CONFLICT));
-            return CreatePreparedUploadResult.of(attempt.job.getJobId(), stored, completedAt);
+            return CreatePreparedUploadResultDto.of(attempt.job.getJobId(), stored, completedAt);
         } catch (RuntimeException failure) {
             if (attempt.job == null) {
                 throw failure;
@@ -140,7 +142,7 @@ public class CreatePreparedUploadService implements CreatePreparedUploadUseCase 
             job = prepared;
             jobs
                 .createUploadJob(
-                    CreateUploadJobCommand
+                    CreateUploadJobRequestDto
                         .of(
                             prepared.getJobId(),
                             prepared.getObjectKey(),

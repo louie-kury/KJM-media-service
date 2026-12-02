@@ -13,18 +13,18 @@ import com.louiekury.media.storage.application.createmediastorage.CreateMediaSto
 import com.louiekury.media.storage.application.model.ObservedObject;
 import com.louiekury.media.upload.application.PreparedUploadException;
 import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJobUseCase;
-import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadCommand;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadUseCase;
-import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobCommand;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
-import com.louiekury.media.upload.application.model.GetPreparedUploadJobsQuery;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
+import com.louiekury.media.upload.application.port.in.dto.CreatePreparedUploadRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.CreateUploadJobRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobService;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
-import com.louiekury.media.upload.application.uploadmedia.UploadMediaCommand;
 import com.louiekury.media.upload.application.uploadmedia.UploadMediaUseCase;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
@@ -938,7 +938,7 @@ class UploadJobMySqlIntegrationTest {
         var upload = context.getBean(CreatePreparedUploadUseCase.class);
         var created = upload
             .createPreparedUpload(
-                CreatePreparedUploadCommand
+                CreatePreparedUploadRequestDto
                     .of(
                         UUID.randomUUID(),
                         MediaUsage.PET_PROFILE,
@@ -1139,8 +1139,8 @@ class UploadJobMySqlIntegrationTest {
         }
     }
 
-    private static UploadMediaCommand publicUpload(UUID uploader, String fileName, String idempotencyKey) {
-        return UploadMediaCommand
+    private static UploadMediaRequestDto publicUpload(UUID uploader, String fileName, String idempotencyKey) {
+        return UploadMediaRequestDto
             .of(uploader, MediaUsage.PET_PROFILE, fileName, "image/png", new ByteArrayInputStream(PNG), idempotencyKey);
     }
 
@@ -1353,7 +1353,7 @@ class UploadJobMySqlIntegrationTest {
             java.time.Clock.systemUTC()
         );
         var outerTransaction = new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
-        var command = CreatePreparedUploadCommand
+        var command = CreatePreparedUploadRequestDto
             .of(uploader, MediaUsage.PET_PROFILE, "사진.png", "image/png", new ByteArrayInputStream(png));
         var result = outerTransaction.execute(status -> service.createPreparedUpload(command));
         assertNotNull(result);
@@ -1377,7 +1377,7 @@ class UploadJobMySqlIntegrationTest {
                     "ALTER TABLE upload_job ADD CONSTRAINT chk_test_filename " + "CHECK (file_name <> 'reject.png')"
                 );
         }
-        var rejected = CreatePreparedUploadCommand
+        var rejected = CreatePreparedUploadRequestDto
             .of(uploader, MediaUsage.PET_PROFILE, "reject.png", "image/png", new ByteArrayInputStream(png));
         var dbFailure = assertThrows(PreparedUploadException.class, () -> service.createPreparedUpload(rejected));
         assertCode("UPLOAD_JOB_WRITE_FAILED", dbFailure);
@@ -1385,7 +1385,7 @@ class UploadJobMySqlIntegrationTest {
         assertTrue(getJobs.getUploadJob(dbFailure.getJobId()).isEmpty());
         assertEquals(1, requests.get(), "failed INSERT must not PUT");
 
-        var uncertain = CreatePreparedUploadCommand
+        var uncertain = CreatePreparedUploadRequestDto
             .of(uploader, MediaUsage.PET_PROFILE, "unknown.png", "image/png", new ByteArrayInputStream(png));
         probe.events.clear();
         probe.observe = true;
@@ -1678,7 +1678,7 @@ class UploadJobMySqlIntegrationTest {
         void create(UploadJob job) {
             create
                 .createUploadJob(
-                    CreateUploadJobCommand
+                    CreateUploadJobRequestDto
                         .of(
                             job.getJobId(),
                             job.getObjectKey(),
@@ -1699,7 +1699,7 @@ class UploadJobMySqlIntegrationTest {
         }
 
         List<UploadJob> findPreparedBefore(Instant cutoff, int limit, UploadJobCursor cursor) {
-            return get.getPreparedUploadJobs(GetPreparedUploadJobsQuery.of(cutoff, limit, cursor));
+            return get.getPreparedUploadJobs(GetPreparedUploadJobsRequestDto.of(cutoff, limit, cursor));
         }
     }
 

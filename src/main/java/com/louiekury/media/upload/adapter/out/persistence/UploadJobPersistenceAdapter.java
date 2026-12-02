@@ -2,8 +2,8 @@ package com.louiekury.media.upload.adapter.out.persistence;
 
 import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
-import com.louiekury.media.upload.application.model.GetPreparedUploadJobsQuery;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
+import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
 import com.louiekury.media.upload.application.port.out.CompleteUploadJobPort;
 import com.louiekury.media.upload.application.port.out.CreateUploadJobPort;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
@@ -111,7 +111,7 @@ public class UploadJobPersistenceAdapter
 
     @Override
     @Transactional(readOnly = true)
-    public List<UploadJob> getPreparedUploadJobs(GetPreparedUploadJobsQuery query) {
+    public List<UploadJob> getPreparedUploadJobs(GetPreparedUploadJobsRequestDto query) {
         Objects.requireNonNull(query, "query");
         LocalDateTime cutoffTime = LocalDateTime.ofInstant(query.getCutoff(), ZoneOffset.UTC);
         UploadJobCursor cursor = query.getCursor();

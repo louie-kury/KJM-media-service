@@ -1,8 +1,8 @@
-package com.louiekury.media.upload.application.createpreparedupload;
+package com.louiekury.media.validation.application.port.in.dto;
 
 import com.louiekury.media.shared.MediaUsage;
 import java.io.InputStream;
-import java.util.UUID;
+import java.io.OutputStream;
 import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
@@ -11,39 +11,26 @@ import lombok.RequiredArgsConstructor;
 @Getter
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 @Builder(access = AccessLevel.PRIVATE)
-public class CreatePreparedUploadCommand {
-    private final UUID uploaderId;
+public class CreateMediaValidationRequestDto {
     private final MediaUsage usage;
     private final String fileName;
     private final String contentType;
     private final InputStream input;
-    private final String idempotencyKey;
+    private final OutputStream stagedOutput;
 
-    public static CreatePreparedUploadCommand of(
-        UUID uploaderId,
-        MediaUsage usage,
-        String fileName,
-        String contentType,
-        InputStream input
-    ) {
-        return of(uploaderId, usage, fileName, contentType, input, null);
-    }
-
-    public static CreatePreparedUploadCommand of(
-        UUID uploaderId,
+    public static CreateMediaValidationRequestDto of(
         MediaUsage usage,
         String fileName,
         String contentType,
         InputStream input,
-        String idempotencyKey
+        OutputStream stagedOutput
     ) {
         return builder()
-            .uploaderId(uploaderId)
             .usage(usage)
             .fileName(fileName)
             .contentType(contentType)
             .input(input)
-            .idempotencyKey(idempotencyKey)
+            .stagedOutput(stagedOutput)
             .build();
     }
 }
