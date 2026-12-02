@@ -65,14 +65,15 @@ public class UploadMediaController {
         MediaUsage mediaUsage = parseUsage(usage);
 
         try (var input = file.getInputStream()) {
-            var requestDto = MediaVoMapper.toUploadMediaRequestDto(
-                uploaderId,
-                mediaUsage,
-                file.getOriginalFilename(),
-                file.getContentType(),
-                input,
-                idempotencyKey
-            );
+            var requestDto = MediaVoMapper
+                .toUploadMediaRequestDto(
+                    uploaderId,
+                    mediaUsage,
+                    file.getOriginalFilename(),
+                    file.getContentType(),
+                    input,
+                    idempotencyKey
+                );
             var uploaded = uploadMedia.uploadMedia(requestDto);
             URI location = URI.create(EXTERNAL_COLLECTION + "/" + uploaded.getMediaId());
             return ResponseEntity
