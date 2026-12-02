@@ -5,6 +5,7 @@ media:
 springdoc:
   api-docs:
     enabled: true
+    path: /api/docs
   swagger-ui:
     enabled: true
     disable-swagger-default-url: true
