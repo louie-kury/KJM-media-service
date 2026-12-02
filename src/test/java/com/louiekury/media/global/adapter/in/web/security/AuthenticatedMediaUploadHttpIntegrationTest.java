@@ -115,6 +115,18 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     }
 
     @Test
+    @DisplayName("짧은 파일의 긴 유니코드 이름을 multipart 요청에서 원본 그대로 전달한다")
+    void forwardsLongUnicodeFileNames() throws Exception {
+        for (String fileName : List.of("한".repeat(160) + ".png", "😀".repeat(251) + ".png")) {
+            FORWARDED.set(null);
+            HttpResponse<String> result = send(authenticated(request(PNG, fileName, "", "PET_PROFILE")));
+            assertEquals(201, result.statusCode(), result.body());
+            assertNotNull(FORWARDED.get());
+            assertEquals(fileName, FORWARDED.get().getFileName());
+        }
+    }
+
+    @Test
     @DisplayName("계정 헤더만 보냈거나 토큰을 위조했거나 계정 헤더를 중복 전송하면 업로드를 거부한다")
     void blocksUntrustedAndDuplicateHttpIdentity() throws Exception {
         String accountId = ACCOUNT_ID.toString();
@@ -179,12 +191,17 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     }
 
     private static HttpRequest.Builder request(byte[] file, String usageDisposition, String usage) throws IOException {
+        return request(file, "test.png", usageDisposition, usage);
+    }
+
+    private static HttpRequest.Builder request(byte[] file, String fileName, String usageDisposition, String usage)
+        throws IOException {
         var body = new ByteArrayOutputStream();
         body
             .writeBytes(
                 ("--" + BOUNDARY + "\r\n" + "Content-Disposition: form-data; name=\"usage\"" + usageDisposition
                     + "\r\n\r\n" + usage + "\r\n" + "--" + BOUNDARY + "\r\n"
-                    + "Content-Disposition: form-data; name=\"file\"; filename=\"test.png\"\r\n"
+                    + "Content-Disposition: form-data; name=\"file\"; filename=\"" + fileName + "\"\r\n"
                     + "Content-Type: image/png\r\n\r\n").getBytes(StandardCharsets.UTF_8)
             );
         body.writeBytes(file);

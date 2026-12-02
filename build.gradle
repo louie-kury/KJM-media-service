@@ -114,6 +114,7 @@ tasks.register('s3MockTest', Test) {
     group = 'verification'
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.output + sourceSets.main.output + s3MockRuntime
+    systemProperty 'server.port', '0'
     useJUnitPlatform()
     include s3MockTests
 }

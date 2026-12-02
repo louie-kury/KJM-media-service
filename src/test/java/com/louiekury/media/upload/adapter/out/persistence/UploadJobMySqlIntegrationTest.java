@@ -65,6 +65,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.support.EncodedResource;
+import org.springframework.jdbc.datasource.init.ScriptStatementFailedException;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -90,6 +91,157 @@ class UploadJobMySqlIntegrationTest {
     private static final String COMPLETION_MIGRATION = "V4__complete_upload_job.sql";
     private static final String PUBLICATION_MIGRATION = "V5__publish_media.sql";
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 1, 2};
+
+    @Test
+    @DisplayName("V5는 기존 미디어와 첨부를 보존하고 중간 적용 상태와 재실행을 처리한다")
+    void migratesLegacyMediaWithAttachments() throws Exception {
+        for (boolean partiallyApplied : List.of(false, true)) {
+            withLegacyMedia(connection -> {
+                if (partiallyApplied) {
+                    applyFixture(connection, "partial_v5_upload_job.sql");
+                }
+                applyMigrations(connection, PUBLICATION_MIGRATION);
+                assertMigratedLegacyMedia(connection);
+                assertStoresFourByteFileName(connection);
+                applyMigrations(connection, PUBLICATION_MIGRATION);
+                assertMigratedLegacyMedia(connection);
+            });
+        }
+    }
+
+    private static void assertStoresFourByteFileName(Connection connection) throws SQLException {
+        assertEquals(1, insertUploadJobWithStatus(connection, "COMPLETED"));
+        String fileName = "🐕.png";
+        String mediaUuid = UUID.randomUUID().toString();
+        try (var insert = connection.prepareStatement("""
+                INSERT INTO media (uuid, uploader_uuid, upload_job_uuid, object_key, media_usage, file_name,
+                                   content_type, file_size, created_at, updated_at)
+                SELECT ?, BIN_TO_UUID(uploader_uuid), job_uuid, object_key, media_usage, ?,
+                       content_type, file_size, created_at, updated_at
+                FROM upload_job WHERE object_key = 'COMPLETED'
+                """)) {
+            insert.setString(1, mediaUuid);
+            insert.setString(2, fileName);
+            assertEquals(1, insert.executeUpdate());
+        }
+        try (var select = connection.prepareStatement("SELECT file_name FROM media WHERE uuid = ?")) {
+            select.setString(1, mediaUuid);
+            try (var rows = select.executeQuery()) {
+                assertTrue(rows.next());
+                assertEquals(fileName, rows.getString("file_name"));
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("바이트 수나 크기 제약에 맞지 않는 과거 행은 V5가 기존 데이터를 바꾸기 전에 거부한다")
+    void rejectsIncompatibleLegacyMediaBeforeAlteringEitherTable() throws Exception {
+        withLegacyMedia(connection -> {
+            try (var sql = connection.createStatement()) {
+                sql
+                    .executeUpdate(
+                        "UPDATE media SET object_key = REPEAT(CONVERT(0xF09F9095 USING utf8mb4), 300) WHERE id = 41"
+                    );
+                assertLegacyInputRemainsAfterRejectedMigration(connection, "🐕".repeat(300), 11);
+                sql.executeUpdate("UPDATE media SET object_key = '이전/파일.png', file_size = 0 WHERE id = 41");
+                assertLegacyInputRemainsAfterRejectedMigration(connection, "이전/파일.png", 0);
+            }
+        });
+    }
+
+    private static void assertLegacyInputRemainsAfterRejectedMigration(
+        Connection connection,
+        String expectedKey,
+        long expectedSize
+    ) throws SQLException {
+        assertThrows(ScriptStatementFailedException.class, () -> applyMigrations(connection, PUBLICATION_MIGRATION));
+        try (var sql = connection.createStatement(); var rows = sql.executeQuery("""
+                SELECT m.object_key, m.file_size, a.media_id
+                FROM media m JOIN media_attachment a ON a.media_id = m.id
+                WHERE m.id = 41
+                """)) {
+            assertTrue(rows.next());
+            assertEquals(expectedKey, rows.getString("object_key"));
+            assertEquals(expectedSize, rows.getLong("file_size"));
+            assertEquals(41L, rows.getLong("media_id"));
+        }
+        try (var sql = connection.createStatement(); var rows = sql.executeQuery("""
+                SELECT COUNT(*)
+                FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND (
+                    (table_name = 'upload_job' AND column_name IN ('idempotency_key', 'storage_rejected'))
+                    OR (table_name = 'media' AND column_name IN ('upload_job_uuid', 'media_usage'))
+                )
+                """)) {
+            assertTrue(rows.next());
+            assertEquals(0, rows.getInt(1));
+        }
+    }
+
+    private static void withLegacyMedia(LegacyMediaCheck check) throws Exception {
+        String url = required("MEDIA_TEST_JDBC_URL");
+        String user = required("MEDIA_TEST_DB_USER");
+        String password = required("MEDIA_TEST_DB_PASSWORD");
+        var server = new TestDataSource(url, user, password, null);
+        String schema = "media_test_" + UUID.randomUUID().toString().replace("-", "");
+        try (var connection = server.getConnection(); var sql = connection.createStatement()) {
+            sql.execute("CREATE DATABASE `" + schema + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
+        }
+        try {
+            var isolated = new TestDataSource(url, user, password, schema);
+            applyMigrations(
+                isolated,
+                "V1__create_upload_job.sql",
+                "V2__add_upload_job_metadata.sql",
+                "V3__index_upload_job_candidates.sql",
+                COMPLETION_MIGRATION
+            );
+            try (var connection = isolated.getConnection()) {
+                applyFixture(connection, "legacy_media.sql");
+                check.verify(connection);
+            }
+        } finally {
+            try (var connection = server.getConnection(); var sql = connection.createStatement()) {
+                sql.execute("DROP DATABASE `" + schema + "`");
+            }
+        }
+    }
+
+    private static void applyFixture(Connection connection, String file) {
+        var resource = new EncodedResource(new ClassPathResource("db/fixture/" + file), StandardCharsets.UTF_8);
+        ScriptUtils.executeSqlScript(connection, resource);
+    }
+
+    @FunctionalInterface
+    private interface LegacyMediaCheck {
+        void verify(Connection connection) throws Exception;
+    }
+
+    private static void assertMigratedLegacyMedia(Connection connection) throws SQLException {
+        try (var sql = connection.createStatement(); var rows = sql.executeQuery("""
+                SELECT m.id, m.uuid, m.file_name, m.object_key, m.upload_job_uuid, m.media_usage,
+                       a.id AS attachment_id, a.media_id
+                FROM media m JOIN media_attachment a ON a.media_id = m.id
+                """)) {
+            assertTrue(rows.next());
+            assertEquals(41L, rows.getLong("id"));
+            assertEquals("00000000-0000-0000-0000-000000000041", rows.getString("uuid"));
+            assertEquals("이전.png", rows.getString("file_name"));
+            assertArrayEquals("이전/파일.png".getBytes(StandardCharsets.UTF_8), rows.getBytes("object_key"));
+            assertNull(rows.getBytes("upload_job_uuid"));
+            assertNull(rows.getString("media_usage"));
+            assertEquals(51L, rows.getLong("attachment_id"));
+            assertEquals(41L, rows.getLong("media_id"));
+            assertFalse(rows.next());
+        }
+        try (var sql = connection.createStatement()) {
+            SQLException failure = assertThrows(
+                SQLException.class,
+                () -> sql.executeUpdate("DELETE FROM media WHERE id = 41")
+            );
+            assertEquals(1451, failure.getErrorCode());
+        }
+    }
 
     @Test
     @DisplayName("대소문자를 구분하지 않는 MySQL에서도 대문자 작업 상태만 저장한다")
@@ -199,6 +351,7 @@ class UploadJobMySqlIntegrationTest {
                 statement.execute(new String(migration.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
             }
             applyMigrations(isolated, COMPLETION_MIGRATION, PUBLICATION_MIGRATION);
+            applyMigrations(isolated, PUBLICATION_MIGRATION);
             try (var connection = isolated.getConnection(); var statement = connection.createStatement()) {
                 var invalid = assertThrows(
                     SQLException.class,

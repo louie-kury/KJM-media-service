@@ -171,12 +171,14 @@ WHERE CAST(status AS BINARY) <> 'PREPARED';
 source src/main/resources/db/migration/V4__complete_upload_job.sql;
 ```
 
-V4까지 적용된 DB에는 V5를 적용합니다. V5는 요청 키와 저장 거절을 기록할 컬럼을 추가하고, 완료 작업에 연결된 공개 미디어 테이블을 만듭니다. V5 이전에 생성된 작업의 요청 키는 NULL입니다.
+V4까지 적용된 DB에는 V5를 적용합니다. V5는 업로드 요청 키와 저장 거절을 기록하고, 완료 작업에 공개 미디어를 연결합니다. V5 이전 작업의 요청 키는 NULL입니다. 배포 초기화 SQL로 만든 `media`가 있으면 기존 테이블을 갱신하며 미디어 ID·공개 UUID·객체 키 바이트와 `media_attachment` 외래 키를 보존합니다. 기존 미디어의 업로드 작업 UUID와 사용처는 둘 다 NULL로 유지합니다. 파일명 컬럼은 기존 문자열을 보존하면서 4바이트 유니코드를 저장할 수 있도록 `utf8mb4`로 변환합니다.
+
+V5 실행 전 마이그레이션 대상 DB를 선택하고 이전 버전의 DB 쓰기를 중지합니다. 스크립트는 테이블 구조를 확인하고, 기존 객체 키가 1024바이트를 넘거나 UTF-8로 읽을 때 바이트가 달라지는 경우 또는 기존 파일 크기가 양수가 아닌 경우 변경을 중단합니다. `v5_preflight_error`와 SQL 오류를 확인해 원인을 해결한 후 진행합니다.
 
 ```sql
 source src/main/resources/db/migration/V5__publish_media.sql;
 ```
 
-V5 적용을 확인한 후 신버전을 시작합니다. 첫 `COMPLETED` 행이 생긴 뒤에는 V4 이전 버전이 그 상태를 읽을 수 없습니다. 완료 쓰기를 중단해야 할 경우에는 두 상태를 읽을 수 있는 버전을 유지합니다.
+MySQL에서는 각 DDL 문이 개별 커밋됩니다. 이전 V5가 `upload_job` 변경 뒤에 중단된 DB에도 이 스크립트로 미디어 변경을 이어 적용할 수 있습니다. 이미 V5가 완료된 DB의 재실행은 변경 없이 끝납니다. SQL 오류가 없고 `SHOW CREATE TABLE upload_job;`과 `SHOW CREATE TABLE media;`에서 V5의 컬럼과 제약을 확인한 후 신버전을 시작합니다. 첫 `COMPLETED` 행이 생긴 뒤에는 V4 이전 버전이 그 상태를 읽을 수 없습니다. 완료 쓰기를 중단해야 할 경우에는 두 상태를 읽을 수 있는 버전을 유지합니다.
 
 V1에서 생성한 행은 파일명·MIME·크기가 모두 NULL입니다. V4 이전 행의 SHA-256도 NULL입니다. 시간은 UTC 기준이며 마이크로초 정밀도를 사용합니다.

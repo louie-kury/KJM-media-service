@@ -1,5 +1,7 @@
 server:
   port: ${MEDIA_PORT:8082}
+  tomcat:
+    max-part-header-size: 2KB
 
 spring:
   application:
