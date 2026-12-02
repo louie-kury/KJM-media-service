@@ -23,11 +23,12 @@ def javaStyleSources = fileTree('src') {
     include 'main/java/**/*.java', 'test/java/**/*.java'
 }
 
+// Spotless는 Eclipse 프로필에 따라 Java 들여쓰기와 줄바꿈을 맞추고 import를 정리한다.
 spotless {
     encoding 'UTF-8'
     java {
         target javaStyleSources
-        eclipse('4.39').configFile('config/format/eclipse-formatter.xml')
+        eclipse('4.39').configFile('gradle/quality/format/eclipse-formatter.xml')
         removeUnusedImports()
         importOrder('', '\\#')
         trimTrailingWhitespace()
@@ -35,8 +36,10 @@ spotless {
     }
 }
 
+// Checkstyle은 Java 규칙 위반을 검사하고 같은 폴더의 suppressions.xml에서 예외를 읽는다.
 checkstyle {
     toolVersion = '12.3.1'
+    configDirectory = layout.projectDirectory.dir('gradle/quality/checkstyle')
 }
 
 // The formatter normalizes line endings before applying any text rules.
