@@ -20,6 +20,7 @@ public class UploadRecoveryObservationAdapter implements RecordUploadRecoveryObs
         this.jobs = jobs;
     }
 
+    // 관찰 저장의 롤백이 복구나 검사 위치 저장에 영향을 주지 않도록 트랜잭션을 분리한다.
     @Override
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void record(UUID jobId, Status status, Instant observedAt) {

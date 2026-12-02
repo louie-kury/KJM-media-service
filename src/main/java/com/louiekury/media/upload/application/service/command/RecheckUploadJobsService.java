@@ -72,6 +72,7 @@ public class RecheckUploadJobsService implements RecheckUploadJobsUseCase {
         }
         try {
             var query = GetPreparedUploadJobsRequestDto.of(checkpoint.getCutoff(), pageSize, checkpoint.getCursor());
+            // 먼저 시작한 검사가 늦게 끝나도 더 최근 결과를 덮지 않도록 시작 시각을 남긴다.
             Instant observedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
             var page = recovery.recoverPreparedUploadJobs(query);
             var results = page.getResults();
@@ -105,6 +106,7 @@ public class RecheckUploadJobsService implements RecheckUploadJobsUseCase {
 
     private void recordObservation(RecoverUploadJobResultDto result, Instant observedAt) {
         Status status = result.getStatus();
+        // 확정 저장 거절은 운영 조회에서 기존 storage_rejected 값으로 표시한다.
         if (status == Status.COMPLETED || status == Status.JOB_NOT_FOUND || status == Status.STORAGE_REJECTED) {
             return;
         }
