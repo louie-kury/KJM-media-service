@@ -51,7 +51,7 @@ Gateway가 전달한 `X-Account-Id`와 `X-Internal-Token`은 각각 하나여야
    {"usage":"POST_ATTACHMENT","fileName":"photo.png","contentType":"image/png","fileSize":1024}
    ```
 
-   첫 성공은 `201`, 동일 요청의 재시작은 같은 `uploadId`의 `200`입니다. `data`에는 `uploadId`, `method`, `uploadUrl`, `headers`, `uploadUrlExpiresAt`, `sessionExpiresAt`이 들어갑니다. `method`는 `PUT`입니다. 완료됐거나 처리 중인 세션, 또는 최초 URL 유효 시간이 지났고 후보 파일이 있는 세션은 `uploadUrl`이 `null`이고 `headers`가 비어 있습니다. 이 경우 완료를 호출합니다. 최초 URL 유효 시간이 지났고 후보 파일이 없으면 열린 세션의 만료 시각 안에서 다시 발급할 수 있습니다.
+   첫 성공은 `201`, 동일 요청의 재시작은 같은 `uploadId`의 `200`입니다. `data`에는 `uploadId`, `method`, `uploadUrl`, `headers`, `uploadUrlExpiresAt`, `sessionExpiresAt`이 들어갑니다. `method`는 `PUT`입니다. 최초 URL의 남은 유효 시간이 1초 미만이면 후보 파일을 확인합니다. 후보가 없고 세션 안에 1초 이상이 남아 있으면 새 URL을 발급합니다. 후보 파일이 있거나 세션에 1초 미만이 남아 있으면 같은 `uploadId`를 반환하며 `uploadUrl`은 `null`입니다. 완료됐거나 처리 중인 세션도 같은 형식이며, URL 없이 응답받으면 같은 `uploadId`로 완료를 확인합니다.
 
 2. 응답에 URL이 있으면 `headers`의 `If-None-Match: *`와 시작 요청에 신고한 길이의 파일 본문을 S3에 보냅니다. `Content-Length`도 서명 대상입니다. 일반 HTTP 클라이언트는 정확한 길이를 보내고, 브라우저에서는 고정 길이 `File`을 본문으로 넘겨 브라우저가 길이를 설정하게 합니다. S3 요청에 미디어 인증 헤더나 쿠키를 보내지 않습니다. 아래 예시는 `<uploadUrl>`을 응답에서 받은 값으로 바꿉니다. 서명 URL과 인증값은 로그·공유 기록에 남기지 않습니다.
 

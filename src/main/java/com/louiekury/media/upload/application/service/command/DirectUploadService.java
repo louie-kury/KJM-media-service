@@ -126,28 +126,41 @@ public class DirectUploadService implements DirectUploadUseCase {
             || !session.getContentType().equals(proposed.getContentType())) {
             throw new BusinessException(ErrorCode.IDEMPOTENCY_CONFLICT);
         }
-        boolean completed = publishedOrRejected(session, now);
-        if (completed || processing(session, now)) {
+        Instant signingAt = now();
+        boolean completed = publishedOrRejected(session, signingAt);
+        if (completed || processing(session, signingAt)) {
             return startResult(session, null, null, created);
         }
-        if (!now.isBefore(session.getExpiresAt())) {
-            throw new BusinessException(ErrorCode.DIRECT_UPLOAD_EXPIRED);
-        }
+        requireUnexpired(session, signingAt);
 
-        Instant firstExpiration = session.getCreatedAt().plus(urlLifetime);
-        if (!now.isBefore(firstExpiration) && candidateExists(session)) {
-            return startResult(session, null, null, created);
+        Instant expiry = session.getCreatedAt().plus(urlLifetime);
+        if (created) {
+            expiry = signingAt.plus(urlLifetime);
+        } else if (Duration.between(signingAt, expiry).getSeconds() < 1) {
+            boolean uploaded = candidateExists(session);
+            signingAt = now();
+            requireUnexpired(session, signingAt);
+            if (uploaded) {
+                return startResult(session, null, null, false);
+            }
+            expiry = signingAt.plus(urlLifetime);
         }
-        Instant expiry = firstExpiration.isAfter(now) ? firstExpiration : now.plus(urlLifetime);
         if (expiry.isAfter(session.getExpiresAt())) {
             expiry = session.getExpiresAt();
         }
-        Duration validity = Duration.ofSeconds(Duration.between(now(), expiry).getSeconds());
-        if (validity.isZero() || validity.isNegative()) {
+        long seconds = Duration.between(signingAt, expiry).getSeconds();
+        if (seconds < 1) {
+            return startResult(session, null, null, created);
+        }
+        String url = signer
+            .presignPut(candidateKey(session.getId()), session.getSizeBytes(), Duration.ofSeconds(seconds));
+        return startResult(session, url, signingAt.plusSeconds(seconds), created);
+    }
+
+    private static void requireUnexpired(DirectUploadSession session, Instant now) {
+        if (!now.isBefore(session.getExpiresAt())) {
             throw new BusinessException(ErrorCode.DIRECT_UPLOAD_EXPIRED);
         }
-        String url = signer.presignPut(candidateKey(session.getId()), session.getSizeBytes(), validity);
-        return startResult(session, url, expiry, created);
     }
 
     @Override
