@@ -2,14 +2,14 @@ package com.louiekury.media.global.config;
 
 import com.louiekury.media.upload.adapter.in.scheduler.UploadRecoverySchedulerAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.entity.UploadRecoveryCheckpointEntity;
+import com.louiekury.media.upload.adapter.out.mysql.mapper.UploadJobPersistenceMapper;
+import com.louiekury.media.upload.adapter.out.mysql.repository.UploadJobJpaRepository;
 import com.louiekury.media.upload.adapter.out.mysql.repository.UploadRecoveryCheckpointRepository;
-import com.louiekury.media.upload.adapter.out.persistence.UploadJobJpaRepository;
-import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceMapper;
+import com.louiekury.media.upload.application.port.in.command.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverPreparedUploadJobsResultDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto;
 import com.louiekury.media.upload.application.port.out.RecordUploadRecoveryObservationPort;
-import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;

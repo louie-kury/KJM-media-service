@@ -5,9 +5,9 @@ import com.louiekury.media.storage.application.createmediastorage.CreateMediaSto
 import com.louiekury.media.storage.application.getmediaobjectmetadata.GetMediaObjectMetadataUseCase;
 import com.louiekury.media.storage.application.port.out.CreateMediaObjectPort;
 import com.louiekury.media.storage.application.port.out.GetMediaObjectPort;
-import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
+import com.louiekury.media.upload.application.port.in.command.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
-import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
+import com.louiekury.media.upload.application.service.command.CreatePreparedUploadService;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.DisplayName;

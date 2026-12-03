@@ -1,7 +1,6 @@
 package com.louiekury.media.upload.adapter.out.mysql.mapper;
 
 import com.louiekury.media.upload.adapter.out.mysql.entity.UploadRecoveryCheckpointEntity;
-import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceMapper;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.upload.application.model.UploadRecoveryCheckpoint;
 import java.time.Instant;
