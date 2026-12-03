@@ -37,6 +37,11 @@ public class UploadMediaExceptionHandler extends ResponseEntityExceptionHandler 
             case FILE_TOO_LARGE -> fileTooLarge();
             case IDEMPOTENCY_CONFLICT ->
                 respond(HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT", "같은 요청 키가 다른 파일에 사용되었습니다.");
+            case DIRECT_UPLOAD_NOT_READY ->
+                respond(HttpStatus.CONFLICT, "DIRECT_UPLOAD_NOT_READY", "아직 업로드한 파일을 확인할 수 없습니다.");
+            case DIRECT_UPLOAD_EXPIRED -> respond(HttpStatus.GONE, "DIRECT_UPLOAD_EXPIRED", "업로드 요청이 만료되었습니다.");
+            case DIRECT_UPLOAD_SIZE_MISMATCH ->
+                respond(HttpStatus.BAD_REQUEST, "DIRECT_UPLOAD_SIZE_MISMATCH", "신청한 파일 크기와 다릅니다.");
             case STORAGE_REJECTED ->
                 respond(HttpStatus.SERVICE_UNAVAILABLE, "STORAGE_REJECTED", "저장소에서 파일 저장을 거절했습니다.");
             case STORAGE_UNAVAILABLE, VALIDATION_WRITE_ERROR, UPLOAD_JOB_ID_CONFLICT, UPLOAD_OBJECT_KEY_CONFLICT,

@@ -4,32 +4,63 @@ import com.louiekury.media.MediaApplication;
 import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.shared.MediaUsage;
+import com.louiekury.media.storage.adapter.out.file.LocalTemporaryMediaFileAdapter;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
+import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
+import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
+import com.louiekury.media.storage.application.model.ObservedObject;
+import com.louiekury.media.storage.application.port.out.CreateMediaObjectPort;
 import com.louiekury.media.storage.application.port.out.GetMediaObjectPort;
+import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJobService;
+import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJobUseCase;
+import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobService;
+import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
+import com.louiekury.media.upload.application.model.DirectUploadSession;
 import com.louiekury.media.upload.application.model.MediaAccessEntry;
 import com.louiekury.media.upload.application.model.PostMediaAccess;
+import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
+import com.louiekury.media.upload.application.port.out.CompleteUploadJobPort;
+import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
 import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
+import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
+import com.louiekury.media.upload.application.port.out.PresignDirectUploadPort;
+import com.louiekury.media.upload.application.port.out.PublishDirectMediaPort;
+import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobService;
+import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.application.uploadmedia.UploadMediaUseCase;
+import com.louiekury.media.upload.domain.UploadJob;
+import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
+import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -68,6 +99,12 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     private static final AtomicReference<StorageFailure> OBJECT_FAILURE = new AtomicReference<>();
     private static final AtomicReference<UUID> POST_VIEWER = new AtomicReference<>();
     private static final AtomicReference<InputStream> STREAM = new AtomicReference<>();
+    private static final DirectSessionStore DIRECT_SESSIONS = new DirectSessionStore();
+    private static final Map<UUID, UploadJob> DIRECT_JOBS = new ConcurrentHashMap<>();
+    private static final Map<String, byte[]> DIRECT_OBJECTS = new ConcurrentHashMap<>();
+    private static final AtomicReference<String> CANDIDATE_KEY = new AtomicReference<>();
+    private static final AtomicInteger FINAL_WRITES = new AtomicInteger();
+    private static final AtomicBoolean FAIL_JOB_COMPLETION = new AtomicBoolean();
     private static final UUID POST_ID = UUID.fromString("00000000-0000-4000-8000-000000000035");
     private static final HttpClient CLIENT = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
     private static ConfigurableApplicationContext context;
@@ -77,6 +114,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     static void startMediaHttpServer() {
         context = new SpringApplicationBuilder(MediaApplication.class).initializers(app -> {
             var registry = (BeanDefinitionRegistry) app.getBeanFactory();
+            registerDirectUploadFixtures(registry);
             primary(registry, MediaAccessStorePort.class, ReadStore::new);
             primary(registry, GetPostMediaAccessPort.class, () -> (postId, mediaId, viewerId) -> {
                 assertEquals(POST_ID, postId);
@@ -94,6 +132,13 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                 }
                 if (STREAM.get() != null) {
                     return STREAM.get();
+                }
+                byte[] directObject = DIRECT_OBJECTS.get(key);
+                if (directObject != null) {
+                    return new ByteArrayInputStream(directObject);
+                }
+                if (key.equals(CANDIDATE_KEY.get())) {
+                    throw new StorageException(StorageFailure.OBJECT_NOT_FOUND, key);
                 }
                 byte[] content = switch (key) {
                     case "post-image" -> PNG;
@@ -140,6 +185,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                 "--spring.servlet.multipart.max-request-size=4KB",
                 "--media.s3.bucket=test-bucket",
                 "--media.s3.region=ap-northeast-2",
+                "--media.direct-upload.enabled=true",
                 "--media.security.internal-token-secret=" + GatewayTestToken.ENCODED_SECRET
             );
         uploadUri = URI
@@ -163,12 +209,254 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         OBJECT_FAILURE.set(null);
         POST_VIEWER.set(null);
         STREAM.set(null);
+        DIRECT_SESSIONS.clear();
+        DIRECT_JOBS.clear();
+        DIRECT_OBJECTS.clear();
+        CANDIDATE_KEY.set(null);
+        FINAL_WRITES.set(0);
+        FAIL_JOB_COMPLETION.set(false);
     }
 
     private static <T> void primary(BeanDefinitionRegistry registry, Class<T> type, Supplier<T> instance) {
         var bean = new RootBeanDefinition(type, instance);
         bean.setPrimary(true);
         registry.registerBeanDefinition("test" + type.getSimpleName(), bean);
+    }
+
+    private static void registerDirectUploadFixtures(BeanDefinitionRegistry registry) {
+        primary(registry, DirectUploadSessionPort.class, () -> DIRECT_SESSIONS);
+        primary(registry, PresignDirectUploadPort.class, () -> (key, size, validity) -> {
+            CANDIDATE_KEY.set(key);
+            return "https://test-storage.invalid/direct-upload";
+        });
+        primary(
+            registry,
+            CreateUploadJobUseCase.class,
+            () -> new CreateUploadJobService(job -> assertNull(DIRECT_JOBS.putIfAbsent(job.getJobId(), job)))
+        );
+        GetUploadJobPort jobs = new GetUploadJobPort() {
+            @Override
+            public Optional<UploadJob> getUploadJob(UUID jobId) {
+                return Optional.ofNullable(DIRECT_JOBS.get(jobId));
+            }
+
+            @Override
+            public List<UploadJob> getPreparedUploadJobs(GetPreparedUploadJobsRequestDto query) {
+                throw new AssertionError("HTTP fixture did not request the recovery batch");
+            }
+        };
+        primary(registry, GetUploadJobPort.class, () -> jobs);
+        CompleteUploadJobPort complete = (job, completedAt) -> {
+            if (FAIL_JOB_COMPLETION.getAndSet(false)) {
+                throw new BusinessException(ErrorCode.UPLOAD_JOB_WRITE_FAILED);
+            }
+            UploadJob completed = new UploadJob(
+                job.getJobId(),
+                job.getObjectKey(),
+                job.getUploaderId(),
+                job.getUsage(),
+                job.getCreatedAt(),
+                completedAt,
+                job.getFileName(),
+                job.getContentType(),
+                job.getFileSizeBytes(),
+                job.getChecksumSha256(),
+                UploadJob.COMPLETED,
+                job.getIdempotencyKey(),
+                false
+            );
+            return DIRECT_JOBS.replace(job.getJobId(), job, completed);
+        };
+        var jobCompletion = new CompleteUploadJobService(complete, jobs, Clock.systemUTC());
+        primary(registry, CompleteUploadJobUseCase.class, () -> jobCompletion);
+        primary(registry, RecoverUploadJobUseCase.class, () -> new RecoverUploadJobService(jobs, key -> {
+            byte[] bytes = DIRECT_OBJECTS.get(key);
+            if (bytes == null) {
+                return Optional.empty();
+            }
+            return Optional.of(ObservedObject.of(key, bytes.length, "image/png", sha256(bytes), "FULL_OBJECT"));
+        }, jobCompletion, Clock.systemUTC()));
+        CreateMediaObjectPort store = (key, file, type, size, checksum) -> {
+            try {
+                byte[] contents = Files.readAllBytes(file);
+                assertArrayEquals(PNG, contents);
+                assertEquals(contents.length, size);
+                assertEquals(sha256(contents), checksum);
+                assertTrue(!key.equals(CANDIDATE_KEY.get()));
+                assertNull(DIRECT_OBJECTS.putIfAbsent(key, contents));
+                FINAL_WRITES.incrementAndGet();
+            } catch (IOException error) {
+                throw new UncheckedIOException(error);
+            }
+        };
+        primary(registry, CreateMediaStorageUseCase.class, () -> {
+            var files = new LocalTemporaryMediaFileAdapter();
+            var validation = new CreateMediaValidationService(new MediaContentSignatureAdapter());
+            return new CreateMediaStorageService(validation, store, files, files, files);
+        });
+        primary(registry, PublishDirectMediaPort.class, () -> jobId -> {
+            UploadJob job = DIRECT_JOBS.get(jobId);
+            assertNotNull(job);
+            assertTrue(job.isCompleted());
+            return UploadMediaResultDto
+                .of(
+                    MEDIA_ID,
+                    job.getFileName(),
+                    job.getContentType(),
+                    job.getFileSizeBytes(),
+                    job.getUsage(),
+                    Instant.parse("2026-12-01T00:00:00Z")
+                );
+        });
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
+            return Base64.getEncoder().encodeToString(digest);
+        } catch (NoSuchAlgorithmException error) {
+            throw new AssertionError(error);
+        }
+    }
+
+    private static final class DirectSessionStore implements DirectUploadSessionPort {
+        private final Map<UUID, DirectUploadSession> sessions = new HashMap<>();
+
+        synchronized void clear() {
+            sessions.clear();
+        }
+
+        @Override
+        public synchronized boolean insert(DirectUploadSession session) {
+            if (findByRequest(session.getUploaderId(), session.getIdempotencyKey()).isPresent()) {
+                return false;
+            }
+            return sessions.putIfAbsent(session.getId(), session) == null;
+        }
+
+        @Override
+        public synchronized Optional<DirectUploadSession> findByRequest(UUID uploaderId, String key) {
+            return sessions
+                .values()
+                .stream()
+                .filter(
+                    session -> session.getUploaderId().equals(uploaderId) && session.getIdempotencyKey().equals(key)
+                )
+                .findFirst();
+        }
+
+        @Override
+        public synchronized Optional<DirectUploadSession> findById(UUID id) {
+            return Optional.ofNullable(sessions.get(id));
+        }
+
+        @Override
+        public synchronized boolean claim(UUID id, UUID token, Instant now, Instant until) {
+            var value = sessions.get(id);
+            if (value == null || value.getCompletedAt() != null || value.getRejection() != null
+                || value.getLeaseUntil() != null && value.getLeaseUntil().isAfter(now)) {
+                return false;
+            }
+            sessions.put(id, withStatus(value, token, until, null, null));
+            return true;
+        }
+
+        @Override
+        public synchronized boolean claimRecovery(
+            UUID id,
+            UUID token,
+            Instant now,
+            Instant until,
+            Instant minimumExpiry
+        ) {
+            var value = sessions.get(id);
+            if (value == null || !value.getExpiresAt().isAfter(minimumExpiry) || value.getExpiresAt().isAfter(now)) {
+                return false;
+            }
+            return claim(id, token, now, until);
+        }
+
+        @Override
+        public synchronized boolean refresh(UUID id, UUID token, Instant now, Instant until) {
+            var value = sessions.get(id);
+            if (value == null || !token.equals(value.getLeaseToken()) || !value.getLeaseUntil().isAfter(now)) {
+                return false;
+            }
+            sessions.put(id, withStatus(value, token, until, null, null));
+            return true;
+        }
+
+        @Override
+        public synchronized void release(UUID id, UUID token) {
+            var value = sessions.get(id);
+            if (value != null && token.equals(value.getLeaseToken())) {
+                sessions.put(id, withStatus(value, null, null, null, null));
+            }
+        }
+
+        @Override
+        public synchronized boolean finish(UUID id, UUID token, Instant completedAt) {
+            var value = sessions.get(id);
+            if (value == null || !token.equals(value.getLeaseToken())) {
+                return false;
+            }
+            sessions.put(id, withStatus(value, null, null, completedAt, null));
+            return true;
+        }
+
+        @Override
+        public synchronized void reject(UUID id, UUID token, ErrorCode rejection) {
+            var value = sessions.get(id);
+            if (value != null && token.equals(value.getLeaseToken())) {
+                sessions.put(id, withStatus(value, null, null, null, rejection));
+            }
+        }
+
+        synchronized void expireWithStaleLease(UUID id) {
+            var value = sessions.get(id);
+            Instant expired = Instant.now().minusSeconds(1);
+            sessions
+                .put(
+                    id,
+                    new DirectUploadSession(
+                        id,
+                        value.getUploaderId(),
+                        value.getIdempotencyKey(),
+                        value.getFileName(),
+                        value.getContentType(),
+                        value.getSizeBytes(),
+                        expired.minusSeconds(1_800),
+                        expired,
+                        UUID.randomUUID(),
+                        expired,
+                        null,
+                        null
+                    )
+                );
+        }
+
+        private static DirectUploadSession withStatus(
+            DirectUploadSession value,
+            UUID token,
+            Instant until,
+            Instant completedAt,
+            ErrorCode rejection
+        ) {
+            return new DirectUploadSession(
+                value.getId(),
+                value.getUploaderId(),
+                value.getIdempotencyKey(),
+                value.getFileName(),
+                value.getContentType(),
+                value.getSizeBytes(),
+                value.getCreatedAt(),
+                value.getExpiresAt(),
+                token,
+                until,
+                completedAt,
+                rejection
+            );
+        }
     }
 
     private static final class ReadStore implements MediaAccessStorePort {
@@ -421,6 +709,119 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         );
     }
 
+    @Test
+    @DisplayName("인증된 직접 업로드를 시작하면 PUT 정보를 반환하고 같은 요청은 같은 업로드 ID를 반환한다")
+    void startsDirectUploadAndKeepsIdOnRetry() throws Exception {
+        String idempotencyKey = "direct-start-retry";
+        var first = send(authenticated(directUploadRequest(idempotencyKey, PNG.length)));
+        assertEquals(201, first.statusCode(), first.body());
+        var mapper = JsonMapper.builder().build();
+        var started = mapper.readTree(first.body()).path("data");
+        String uploadId = started.path("uploadId").asString();
+        assertEquals(uploadId, UUID.fromString(uploadId).toString());
+        assertEquals("PUT", started.path("method").asString());
+        assertTrue(URI.create(started.path("uploadUrl").asString()).isAbsolute());
+        assertEquals("*", started.path("headers").path("If-None-Match").asString());
+
+        var retry = send(authenticated(directUploadRequest(idempotencyKey, PNG.length)));
+        assertEquals(200, retry.statusCode(), retry.body());
+        assertEquals(uploadId, mapper.readTree(retry.body()).at("/data/uploadId").asString());
+
+        var conflicting = send(authenticated(directUploadRequest(idempotencyKey, PNG.length + 1)));
+        assertEquals(409, conflicting.statusCode(), conflicting.body());
+    }
+
+    @Test
+    @DisplayName("직접 업로드 시작에 인증이 없거나 전달한 계정 신원을 확인할 수 없으면 401을 반환한다")
+    void requiresVerifiedGatewayIdentityForDirectUploadStart() throws Exception {
+        String accountId = ACCOUNT_ID.toString();
+        Instant now = Instant.now();
+        String payload = GatewayTestToken.claims(accountId, accountId, "gateway", "media-service", now, 60);
+        var requests = List
+            .of(
+                directUploadRequest("direct-anonymous", PNG.length),
+                directUploadRequest("direct-header-only", PNG.length).header("X-Account-Id", accountId),
+                directUploadRequest("direct-forged", PNG.length)
+                    .header("X-Account-Id", accountId)
+                    .header("X-Internal-Token", GatewayTestToken.forged(payload))
+            );
+        for (var request : requests) {
+            var response = send(request);
+            assertEquals(401, response.statusCode(), response.body());
+        }
+    }
+
+    @Test
+    @DisplayName("인증된 직접 업로드라도 요청 크기가 10,000,000바이트를 넘으면 413을 반환한다")
+    void rejectsOversizedDirectUploadAtStart() throws Exception {
+        var response = send(authenticated(directUploadRequest("direct-oversized", 10_000_001)));
+        assertEquals(413, response.statusCode(), response.body());
+        assertNull(CANDIDATE_KEY.get());
+    }
+
+    @Test
+    @DisplayName("직접 업로드 완료는 소유자에게 READY를 반환하고 같은 세션 재시도에서 미디어 ID를 보존한다")
+    void completesOwnedDirectUploadAndKeepsMediaIdOnRetry() throws Exception {
+        UUID uploadId = startDirectUpload("direct-complete-owner");
+        assertEquals(0, FINAL_WRITES.get());
+        var missingCandidate = send(authenticated(completeDirectUploadRequest(uploadId)));
+        assertEquals(409, missingCandidate.statusCode(), missingCandidate.body());
+        assertEquals(0, FINAL_WRITES.get());
+        DIRECT_OBJECTS.put(CANDIDATE_KEY.get(), PNG);
+
+        var first = send(authenticated(completeDirectUploadRequest(uploadId)));
+        assertEquals(200, first.statusCode(), first.body());
+        assertMediaDetail(first.body(), "photo.png", "POST_ATTACHMENT");
+
+        var repeated = send(authenticated(completeDirectUploadRequest(uploadId)));
+        assertEquals(200, repeated.statusCode(), repeated.body());
+        var mapper = JsonMapper.builder().build();
+        assertEquals(mapper.readTree(first.body()).path("data"), mapper.readTree(repeated.body()).path("data"));
+        assertEquals(1, FINAL_WRITES.get());
+    }
+
+    @Test
+    @DisplayName("최종 저장 후 기록 실패로 세션이 만료되어도 같은 요청은 다시 저장하지 않고 완료한다")
+    void recoversFinalObjectAfterSessionExpiresWithoutAnotherPut() throws Exception {
+        UUID uploadId = startDirectUpload("direct-complete-expired-recovery");
+        String candidate = CANDIDATE_KEY.get();
+        DIRECT_OBJECTS.put(candidate, PNG);
+        FAIL_JOB_COMPLETION.set(true);
+
+        var interrupted = send(authenticated(completeDirectUploadRequest(uploadId)));
+        assertTrue(interrupted.statusCode() >= 500, interrupted.body());
+        assertEquals(1, FINAL_WRITES.get());
+        assertEquals(UploadJob.PREPARED, DIRECT_JOBS.get(uploadId).getStatus());
+        DIRECT_SESSIONS.expireWithStaleLease(uploadId);
+        DIRECT_OBJECTS.remove(candidate);
+        int readsBeforeRecovery = OBJECT_READS.get();
+
+        var recovered = send(authenticated(completeDirectUploadRequest(uploadId)));
+        assertEquals(200, recovered.statusCode(), recovered.body());
+        assertMediaDetail(recovered.body(), "photo.png", "POST_ATTACHMENT");
+        assertEquals(readsBeforeRecovery, OBJECT_READS.get());
+        assertEquals(1, FINAL_WRITES.get());
+    }
+
+    @Test
+    @DisplayName("직접 업로드 완료는 인증을 요구하고 다른 소유자의 세션을 없는 세션처럼 처리한다")
+    void concealsForeignDirectUploadSessions() throws Exception {
+        UUID uploadId = startDirectUpload("direct-complete-private");
+        UUID foreignAccount = UUID.fromString("acace06b-387e-4046-a941-433b958e0802");
+
+        var anonymous = send(completeDirectUploadRequest(uploadId));
+        assertEquals(401, anonymous.statusCode(), anonymous.body());
+
+        var foreign = send(authenticated(completeDirectUploadRequest(uploadId), foreignAccount));
+        assertEquals(404, foreign.statusCode(), foreign.body());
+        var missing = send(authenticated(completeDirectUploadRequest(UUID.randomUUID()), foreignAccount));
+        assertEquals(404, missing.statusCode(), missing.body());
+        var mapper = JsonMapper.builder().build();
+        assertEquals(mapper.readTree(missing.body()), mapper.readTree(foreign.body()));
+        assertEquals(0, OBJECT_READS.get());
+        assertEquals(0, FINAL_WRITES.get());
+    }
+
     private static void assertMediaDetail(String body, String fileName, String usage) {
         var json = JsonMapper.builder().build();
         var expected = json.createObjectNode();
@@ -555,8 +956,43 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         return authenticated(request(file));
     }
 
+    private static HttpRequest.Builder directUploadRequest(String idempotencyKey, int fileSize) {
+        var request = JsonMapper
+            .builder()
+            .build()
+            .createObjectNode()
+            .put("usage", "POST_ATTACHMENT")
+            .put("fileName", "photo.png")
+            .put("contentType", "image/png")
+            .put("fileSize", fileSize);
+        return HttpRequest
+            .newBuilder(URI.create(uploadUri + "/uploads"))
+            .timeout(Duration.ofSeconds(8))
+            .header("Content-Type", "application/json")
+            .header("Idempotency-Key", idempotencyKey)
+            .POST(HttpRequest.BodyPublishers.ofString(request.toString()));
+    }
+
+    private static UUID startDirectUpload(String idempotencyKey) throws IOException, InterruptedException {
+        var response = send(authenticated(directUploadRequest(idempotencyKey, PNG.length)));
+        assertEquals(201, response.statusCode(), response.body());
+        var json = JsonMapper.builder().build().readTree(response.body());
+        return UUID.fromString(json.at("/data/uploadId").asString());
+    }
+
+    private static HttpRequest.Builder completeDirectUploadRequest(UUID uploadId) {
+        return HttpRequest
+            .newBuilder(URI.create(uploadUri + "/uploads/" + uploadId + "/complete"))
+            .timeout(Duration.ofSeconds(8))
+            .POST(HttpRequest.BodyPublishers.noBody());
+    }
+
     private static HttpRequest.Builder authenticated(HttpRequest.Builder request) {
-        String accountId = ACCOUNT_ID.toString();
+        return authenticated(request, ACCOUNT_ID);
+    }
+
+    private static HttpRequest.Builder authenticated(HttpRequest.Builder request, UUID account) {
+        String accountId = account.toString();
         return request
             .header("X-Account-Id", accountId)
             .header("X-Internal-Token", GatewayTestToken.valid(accountId, Instant.now()));

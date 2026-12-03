@@ -36,6 +36,64 @@ Gateway가 전달한 `X-Account-Id`와 `X-Internal-Token`은 각각 하나여야
 | `503 STORAGE_UNAVAILABLE` | 저장 결과를 확인할 수 없습니다. 같은 키로 기존 작업을 다시 확인할 수 있습니다. |
 | `503 STORAGE_REJECTED` | 저장소의 PUT 거절이 확인됐습니다. 같은 키는 저장을 다시 시도하지 않습니다. |
 
+## S3 직접 업로드
+
+직접 업로드는 `POST_ATTACHMENT`의 JPEG·PNG·WebP 한 장(1~10,000,000바이트)을 지원합니다. 시작·완료는 기존 미디어 인증을 사용하고 파일 본문은 S3에 직접 보냅니다. Gateway에서는 아래 경로를 사용합니다. 미디어에 직접 요청할 때는 `/media-service` 접두사를 빼고 검증 가능한 내부 계정·토큰 헤더를 사용합니다.
+
+1. 이미지의 실제 바이트 수로 시작을 요청합니다. `Idempotency-Key`는 [인증 업로드](#인증-업로드)의 형식과 같으며 직접 업로드 세션 안에서 업로더별로 비교합니다.
+
+   ```http
+   POST /media-service/api/media/uploads HTTP/1.1
+   Authorization: Bearer <액세스 토큰>
+   Idempotency-Key: example-photo-1
+   Content-Type: application/json
+
+   {"usage":"POST_ATTACHMENT","fileName":"photo.png","contentType":"image/png","fileSize":1024}
+   ```
+
+   첫 성공은 `201`, 동일 요청의 재시작은 같은 `uploadId`의 `200`입니다. `data`에는 `uploadId`, `method`, `uploadUrl`, `headers`, `uploadUrlExpiresAt`, `sessionExpiresAt`이 들어갑니다. `method`는 `PUT`입니다. 최초 URL의 남은 유효 시간이 1초 미만이면 후보 파일을 확인합니다. 후보가 없고 세션 안에 1초 이상이 남아 있으면 새 URL을 발급합니다. 후보 파일이 있거나 세션에 1초 미만이 남아 있으면 같은 `uploadId`를 반환하며 `uploadUrl`은 `null`입니다. 완료됐거나 처리 중인 세션도 같은 형식이며, URL 없이 응답받으면 같은 `uploadId`로 완료를 확인합니다.
+
+2. 응답에 URL이 있으면 `headers`의 `If-None-Match: *`와 시작 요청에 신고한 길이의 파일 본문을 S3에 보냅니다. `Content-Length`도 서명 대상입니다. 일반 HTTP 클라이언트는 정확한 길이를 보내고, 브라우저에서는 고정 길이 `File`을 본문으로 넘겨 브라우저가 길이를 설정하게 합니다. S3 요청에 미디어 인증 헤더나 쿠키를 보내지 않습니다. 아래 예시는 `<uploadUrl>`을 응답에서 받은 값으로 바꿉니다. 서명 URL과 인증값은 로그·공유 기록에 남기지 않습니다.
+
+   ```powershell
+   curl.exe --request PUT --header 'If-None-Match: *' --data-binary '@photo.png' '<uploadUrl>'
+   ```
+
+3. 파일을 보낸 뒤 같은 세션의 완료를 본문 없이 요청합니다. S3 PUT의 `2xx`만으로 미디어가 준비됐다고 처리하지 않습니다.
+
+   ```http
+   POST /media-service/api/media/uploads/<uploadId>/complete HTTP/1.1
+   Authorization: Bearer <액세스 토큰>
+   ```
+
+   완료 `200`의 `data`는 기존 상세 응답과 같은 `READY` 상태, `mediaId`, `fileUrl` 등을 반환합니다. 완료 결과 보존 기간에는 같은 세션으로 재요청하면 같은 `mediaId`를 받습니다. 본문 없는 `202`는 처리 중이므로 같은 완료 요청을 다시 확인합니다. S3 또는 완료 응답을 잃었거나 S3가 이미 존재하는 키를 거절하면 파일을 다시 보내기 전에 같은 완료 요청으로 확인합니다. 후보 객체가 확인되지 않을 때만, 만료 여부를 확인한 뒤 같은 세션으로 전송을 다시 시도합니다.
+
+| API 응답 | 의미 |
+| --- | --- |
+| `400 INVALID_UPLOAD_INPUT`, `400 INVALID_MEDIA_TYPE`, `400 DIRECT_UPLOAD_SIZE_MISMATCH` | 잘못된 입력·실제 형식 또는 신청 크기와 검증한 바이트 수의 불일치입니다. |
+| `401 UNAUTHORIZED`, `404 NOT_FOUND` | 인증이 필요하거나 세션이 없거나 요청자 소유가 아닙니다. |
+| `409 IDEMPOTENCY_CONFLICT`, `409 DIRECT_UPLOAD_NOT_READY` | 같은 요청 키의 입력이 다르거나 후보 파일이 아직 확인되지 않았습니다. |
+| `410 DIRECT_UPLOAD_EXPIRED` | 세션의 처리 또는 결과 확인 기간이 지났습니다. |
+| `413 FILE_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE` | 크기 제한 또는 지원 형식 제한에 걸렸습니다. |
+| `503 STORAGE_UNAVAILABLE`, `503 STORAGE_REJECTED` | 신규 시작이 중지됐거나 저장소·DB의 상태를 확인할 수 없거나 저장소가 쓰기를 거절했습니다. 완료가 불명확하면 같은 세션으로 확인합니다. |
+
+### 직접 업로드 배포와 정리
+
+| 환경 변수 | 기본값과 용도 |
+| --- | --- |
+| `MEDIA_DIRECT_UPLOAD_ENABLED` | `false`. `true`일 때 시작·완료 API를 엽니다. |
+| `MEDIA_DIRECT_UPLOAD_ACCEPT_NEW` | `true`. 기능을 켠 상태에서 `false`로 바꾸면 시작 요청은 `503 STORAGE_UNAVAILABLE`이고 이미 확보한 `uploadId`로 완료를 계속 확인할 수 있습니다. |
+| `MEDIA_DIRECT_UPLOAD_URL_LIFETIME`, `MEDIA_DIRECT_UPLOAD_SESSION_LIFETIME` | 각각 `5m`, `30m`. URL 수명은 세션 수명과 7일을 넘길 수 없습니다. |
+| `MEDIA_DIRECT_UPLOAD_COMPLETION_LEASE`, `MEDIA_DIRECT_UPLOAD_RESULT_LIFETIME` | 각각 `5m`, `24h`. 완료 호출 간 작업권과, 완료 결과 확인 또는 만료된 세션의 기존 준비 작업 복구에 사용하는 기간입니다. |
+
+V8 적용을 확인한 뒤 [V9](#mysql-마이그레이션)를 적용하고 기능을 켭니다. 철회할 때는 `MEDIA_DIRECT_UPLOAD_ENABLED=true` 상태를 유지하고 `MEDIA_DIRECT_UPLOAD_ACCEPT_NEW=false`부터 적용합니다. 시작 응답을 이미 받은 호출자는 완료를 확인할 수 있습니다. V9 테이블, S3 객체, 기존 `AWS_S3_PREFIX`는 철회 시 보존합니다.
+
+`AWS_S3_PREFIX`가 있으면 두 경로 모두 그 뒤에 붙입니다. 브라우저는 서명된 `direct-upload-candidates/{uploadId}`에만 씁니다. 서버가 후보를 읽어 검증한 스냅샷을 조건부 PUT으로 `direct-upload-final/{uploadId}`에 저장합니다. 최종 키는 서버만 쓰며, 검증한 크기와 전체 SHA-256을 기존 업로드 작업에 남깁니다. 아직 검증하지 않은 후보는 기존 업로드 재검사 대상에 넣지 않습니다.
+
+S3 수명주기 규칙은 접두사를 포함한 `direct-upload-candidates/`에만 적용합니다. 후보 객체 만료는 세션 수명, URL 만료 전에 시작한 전송이 끝날 수 있는 시간, 진행 중인 검증·완료 작업권을 포함한 최대 사용 시간보다 길게 정합니다. 버전 관리 버킷은 후보의 이전 버전도 정리 대상으로 설정합니다. 확정 경로와 기존 업로드 경로는 후보 정리 규칙에서 제외합니다. DB 세션 행은 애플리케이션이 자동 삭제하지 않습니다. 별도 정리 시 진행 중 작업권과 `expires_at + 결과 수명`의 기존 준비 작업 복구, `completed_at + 결과 수명`의 결과 재조회 기간을 모두 보존합니다. 실패한 요청 키의 재사용 시점도 세션 보존 정책과 함께 결정합니다.
+
+2026-12-03 개발 S3 사전검증에서 정확한 길이와 10,000,000바이트 PUT `200`, 길이 불일치와 한 바이트 초과 `403`, 같은 후보·최종 키의 재전송 `412`, 최종 바이트·전체 SHA-256 일치와 테스트 객체 정리를 확인했습니다. 개발 SSO 역할은 없는 후보 키에서 `404 NoSuchKey`를 확인했고, 버킷 CORS와 수명주기 설정 조회 권한은 각각 거절됐습니다. 팀 개발 EC2의 앱 역할에서 같은 부재 응답을 확인해야 후보 미확인을 `409 DIRECT_UPLOAD_NOT_READY`로 구분할 수 있습니다. 실제 브라우저 CORS, 후보 만료 규칙의 적용, 팀 개발 EC2·Gateway·Auth 경유 종단 간 검증은 남아 있습니다. Next.js 연결은 후속 작업입니다.
+
 ## 상세·파일 조회와 미연결 파일 포기
 
 아래 경로는 미디어 서비스 기준입니다. Gateway에서는 각 경로 앞에 `/media-service`를 붙입니다.
@@ -203,7 +261,7 @@ LIMIT 100;
 
 ## MySQL 마이그레이션
 
-마이그레이션은 수동입니다. 빈 DB에서는 V1부터 V8까지 순서대로 적용하고 기존 DB에서는 아직 적용하지 않은 마이그레이션을 순서대로 적용합니다. 저장소 루트의 MySQL 클라이언트에서 대상 DB를 선택합니다. V8은 아래 배치 명령으로 적용합니다.
+마이그레이션은 수동입니다. 빈 DB에서는 V1부터 V9까지 순서대로 적용하고 기존 DB에서는 아직 적용하지 않은 마이그레이션을 순서대로 적용합니다. 저장소 루트의 MySQL 클라이언트에서 대상 DB를 선택합니다. V8과 V9는 아래 배치 명령으로 적용합니다.
 
 ```sql
 source src/main/resources/db/migration/V1__create_upload_job.sql;
@@ -279,6 +337,13 @@ Get-Content -Raw src/main/resources/db/migration/V8__long_pending_upload_observa
 
 ```sql
 GRANT SELECT ON svc_media.long_pending_upload_job TO 'media_ops'@'ops_host';
+```
+
+V8 적용을 확인한 뒤 직접 업로드를 활성화하기 전에 V9를 적용합니다. 배치 모드에서 `--force` 없이 실행하고, `SHOW CREATE TABLE direct_upload_session;`에서 `upload_uuid` 기본 키, `(uploader_uuid, idempotency_key)` 유일 제약과 크기·만료·작업권·종료 상태 CHECK를 확인합니다. V9는 세션 테이블을 추가하며 기존 업로드·미디어 행은 그대로 사용합니다. 앱의 DB 계정에는 세션 테이블의 조회·삽입·갱신 권한이 필요합니다.
+
+```powershell
+Get-Content -Raw src/main/resources/db/migration/V9__create_direct_upload_session.sql |
+    mysql --login-path=media-migration --batch --database=svc_media
 ```
 
 V1에서 생성한 행은 파일명·MIME·크기가 모두 NULL입니다. V4 이전 행의 SHA-256도 NULL입니다. 시간은 UTC 기준이며 마이크로초 정밀도를 사용합니다.

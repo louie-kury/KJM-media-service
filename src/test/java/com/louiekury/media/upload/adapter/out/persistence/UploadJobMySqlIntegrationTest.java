@@ -12,6 +12,7 @@ import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
 import com.louiekury.media.storage.application.model.ObservedObject;
 import com.louiekury.media.upload.adapter.in.scheduler.UploadRecoverySchedulerAdapter;
+import com.louiekury.media.upload.adapter.out.mysql.DirectUploadSessionJdbcAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.UploadRecoveryCheckpointAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.UploadRecoveryObservationAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.mapper.UploadRecoveryCheckpointMapper;
@@ -21,6 +22,7 @@ import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJo
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
 import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadUseCase;
 import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
+import com.louiekury.media.upload.application.model.DirectUploadSession;
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.upload.application.model.UploadRecoveryCheckpoint;
 import com.louiekury.media.upload.application.port.in.dto.CreatePreparedUploadRequestDto;
@@ -28,8 +30,11 @@ import com.louiekury.media.upload.application.port.in.dto.CreateUploadJobRequest
 import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto.Status;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
+import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
+import com.louiekury.media.upload.application.port.out.PublishDirectMediaPort;
+import com.louiekury.media.upload.application.port.out.PublishMediaPort;
 import com.louiekury.media.upload.application.port.out.RecordUploadRecoveryObservationPort;
 import com.louiekury.media.upload.application.port.out.UploadRecoveryCheckpointPort;
 import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobService;
@@ -117,6 +122,7 @@ class UploadJobMySqlIntegrationTest {
     private static final String ACCESS_MIGRATION = "V6__media_access.sql";
     private static final String CHECKPOINT_MIGRATION = "V7__upload_recovery_checkpoint.sql";
     private static final String OBSERVATION_MIGRATION = "V8__long_pending_upload_observation.sql";
+    private static final String DIRECT_UPLOAD_MIGRATION = "V9__create_direct_upload_session.sql";
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 1, 2};
 
     @Test
@@ -742,6 +748,206 @@ class UploadJobMySqlIntegrationTest {
                 assertEquals(cutoff.toInstant(ZoneOffset.UTC), jobs.findById(exact).orElseThrow().getCreatedAt());
             }
         });
+    }
+
+    @Test
+    @DisplayName("V8에서 V9로 업그레이드하면 기존 미디어·첨부와 미완료 업로드 조회를 보존한다")
+    void preservesExistingMediaAndRecoveryWhenMigratingDirectUploadSessions() throws Exception {
+        withLegacyMedia(db -> {
+            applyMigrations(db, PUBLICATION_MIGRATION, ACCESS_MIGRATION, CHECKPOINT_MIGRATION, OBSERVATION_MIGRATION);
+            try (var sql = db.createStatement()) {
+                sql.execute("SET time_zone = '+00:00'");
+            }
+            UUID existingJob = UUID.randomUUID();
+            LocalDateTime createdAt = LocalDateTime.parse("2000-01-01T12:00:00.123456");
+            insertRejectedUpload(db, existingJob, createdAt, sha256(PNG));
+            var expectedPending = List.of(new PendingUpload(existingJob, createdAt, null, "STORAGE_REJECTED"));
+            assertEquals(expectedPending, pendingUploads(db));
+
+            applyMigrations(db, DIRECT_UPLOAD_MIGRATION);
+
+            assertMigratedLegacyMedia(db);
+            assertEquals(expectedPending, pendingUploads(db));
+        });
+    }
+
+    @Test
+    @DisplayName("직접 업로드 세션은 업로더별 요청을 중복 저장하지 않고 현재 처리권 소유자의 완료만 보존한다")
+    void persistsDirectUploadIdempotencyLeaseAndCompletedReplay() throws Exception {
+        withUploadSchema(db -> {
+            applyMigrations(
+                db,
+                PUBLICATION_MIGRATION,
+                ACCESS_MIGRATION,
+                CHECKPOINT_MIGRATION,
+                OBSERVATION_MIGRATION,
+                DIRECT_UPLOAD_MIGRATION
+            );
+            var source = new TestDataSource(
+                required("MEDIA_TEST_JDBC_URL"),
+                required("MEDIA_TEST_DB_USER"),
+                required("MEDIA_TEST_DB_PASSWORD"),
+                db.getCatalog()
+            );
+            DirectUploadSessionPort sessions = new DirectUploadSessionJdbcAdapter(source);
+            UUID uploadId = UUID.randomUUID();
+            UUID uploader = UUID.randomUUID();
+            Instant started = Instant.parse("2026-12-03T08:00:00.123456Z");
+
+            assertTrue(sessions.insert(directSession(uploadId, uploader, started)));
+            assertFalse(sessions.insert(directSession(UUID.randomUUID(), uploader, started)));
+            assertTrue(sessions.insert(directSession(UUID.randomUUID(), UUID.randomUUID(), started)));
+            assertEquals(uploadId, sessions.findByRequest(uploader, "request-key").orElseThrow().getId());
+
+            Instant leaseEnd = started.plusSeconds(30);
+            UUID oldToken = raceDirectUploadClaim(sessions, uploadId, started, leaseEnd);
+            UUID newToken = UUID.randomUUID();
+            assertFalse(sessions.claim(uploadId, newToken, leaseEnd.minusNanos(1000), leaseEnd.plusSeconds(30)));
+            Instant takeover = leaseEnd.plusNanos(1000);
+            Instant renewedLease = takeover.plusSeconds(30);
+            assertTrue(sessions.claim(uploadId, newToken, takeover, renewedLease));
+            assertFalse(sessions.refresh(uploadId, oldToken, takeover, renewedLease));
+            assertFalse(sessions.finish(uploadId, oldToken, takeover));
+            sessions.release(uploadId, oldToken);
+            assertEquals(newToken, sessions.findById(uploadId).orElseThrow().getLeaseToken());
+
+            Instant completedAt = takeover.plusSeconds(2);
+            assertTrue(sessions.finish(uploadId, newToken, completedAt));
+            assertFalse(sessions.finish(uploadId, newToken, completedAt.plusSeconds(1)));
+            assertFalse(sessions.claim(uploadId, UUID.randomUUID(), completedAt, completedAt.plusSeconds(30)));
+
+            DirectUploadSessionPort restartedSessions = new DirectUploadSessionJdbcAdapter(source);
+            var replay = restartedSessions.findByRequest(uploader, "request-key").orElseThrow();
+            assertAll(
+                () -> assertEquals(uploadId, replay.getId()),
+                () -> assertEquals("검증.png", replay.getFileName()),
+                () -> assertEquals(started, replay.getCreatedAt()),
+                () -> assertEquals(completedAt, replay.getCompletedAt()),
+                () -> assertNull(replay.getLeaseToken()),
+                () -> assertNull(replay.getLeaseUntil())
+            );
+            assertEquals(List.of(), pendingUploads(db));
+        });
+    }
+
+    @Test
+    @DisplayName("완료 세션과 확인된 직접 업로드 작업만 발행하고 재시도는 같은 미디어 ID를 반환한다")
+    void publishesOnlyCompletedDirectSessionsWithoutPublishingLegacyJobs() throws Exception {
+        withUploadSchema(db -> {
+            applyMigrations(
+                db,
+                PUBLICATION_MIGRATION,
+                ACCESS_MIGRATION,
+                CHECKPOINT_MIGRATION,
+                OBSERVATION_MIGRATION,
+                DIRECT_UPLOAD_MIGRATION
+            );
+            var source = new TestDataSource(
+                required("MEDIA_TEST_JDBC_URL"),
+                required("MEDIA_TEST_DB_USER"),
+                required("MEDIA_TEST_DB_PASSWORD"),
+                db.getCatalog()
+            );
+            var sessions = new DirectUploadSessionJdbcAdapter(source);
+            Instant started = Instant.parse("2026-12-03T08:00:00.123456Z");
+            Instant completedAt = started.plusSeconds(2);
+            UUID uploadId = UUID.randomUUID();
+            UUID legacyId = UUID.randomUUID();
+            UUID uploader = UUID.randomUUID();
+            UUID lease = UUID.randomUUID();
+            String checksum = sha256(PNG);
+            UploadJob direct = directPublicationJob(uploadId, uploader, started, checksum);
+            UploadJob legacy = directPublicationJob(legacyId, uploader, started, checksum);
+            assertTrue(sessions.insert(directSession(uploadId, uploader, started)));
+            assertTrue(sessions.claim(uploadId, lease, started, started.plusSeconds(30)));
+
+            try (var context = openRecoveryContext(db.getCatalog())) {
+                var jobs = context.getBean(UploadJobPersistenceAdapter.class);
+                var directPublish = context.getBean(PublishDirectMediaPort.class);
+                var legacyPublish = context.getBean(PublishMediaPort.class);
+                jobs.createUploadJob(direct);
+                assertThrows(BusinessException.class, () -> directPublish.publishDirectUpload(uploadId));
+                assertTrue(jobs.completeUploadJob(direct, completedAt));
+                assertThrows(BusinessException.class, () -> directPublish.publishDirectUpload(uploadId));
+
+                jobs.createUploadJob(legacy);
+                assertTrue(jobs.completeUploadJob(legacy, completedAt));
+                assertThrows(BusinessException.class, () -> directPublish.publishDirectUpload(legacyId));
+                assertThrows(BusinessException.class, () -> legacyPublish.publishCompletedUpload(legacyId));
+                assertPublishedRowCount(db, 0);
+
+                assertTrue(sessions.finish(uploadId, lease, completedAt));
+                var result = directPublish.publishDirectUpload(uploadId);
+                var repeated = directPublish.publishDirectUpload(uploadId);
+                assertAll(
+                    () -> assertNotNull(result.getMediaId()),
+                    () -> assertEquals(result.getMediaId(), repeated.getMediaId()),
+                    () -> assertEquals("검증.png", result.getFileName()),
+                    () -> assertEquals(MediaUsage.POST_ATTACHMENT, result.getUsage())
+                );
+                assertPublishedRowCount(db, 1);
+            }
+        });
+    }
+
+    private static UploadJob directPublicationJob(UUID id, UUID owner, Instant started, String checksum) {
+        return new UploadJob(
+            id,
+            "direct-upload-final/" + id,
+            owner,
+            MediaUsage.POST_ATTACHMENT,
+            started,
+            started,
+            "검증.png",
+            "image/png",
+            (long) PNG.length,
+            checksum,
+            UploadJob.PREPARED
+        );
+    }
+
+    private static UUID raceDirectUploadClaim(
+        DirectUploadSessionPort sessions,
+        UUID uploadId,
+        Instant now,
+        Instant leaseEnd
+    ) throws Exception {
+        UUID firstToken = UUID.randomUUID();
+        UUID secondToken = UUID.randomUUID();
+        var start = new CyclicBarrier(2);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return sessions.claim(uploadId, firstToken, now, leaseEnd);
+            });
+            var second = executor.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return sessions.claim(uploadId, secondToken, now, leaseEnd);
+            });
+            boolean firstWon = first.get(15, TimeUnit.SECONDS);
+            assertEquals(!firstWon, second.get(15, TimeUnit.SECONDS));
+            return firstWon ? firstToken : secondToken;
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private static DirectUploadSession directSession(UUID id, UUID uploader, Instant started) {
+        return new DirectUploadSession(
+            id,
+            uploader,
+            "request-key",
+            "검증.png",
+            "image/png",
+            PNG.length,
+            started,
+            started.plusSeconds(300),
+            null,
+            null,
+            null,
+            null
+        );
     }
 
     private static void insertRejectedUpload(Connection db, UUID id, LocalDateTime createdAt, String checksum)

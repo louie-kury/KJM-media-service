@@ -25,6 +25,13 @@ media:
     bucket: ${AWS_S3_BUCKET}
     region: ${AWS_REGION}
     prefix: ${AWS_S3_PREFIX:}
+  direct-upload:
+    enabled: ${MEDIA_DIRECT_UPLOAD_ENABLED:false}
+    accept-new: ${MEDIA_DIRECT_UPLOAD_ACCEPT_NEW:true}
+    url-lifetime: ${MEDIA_DIRECT_UPLOAD_URL_LIFETIME:5m}
+    session-lifetime: ${MEDIA_DIRECT_UPLOAD_SESSION_LIFETIME:30m}
+    completion-lease: ${MEDIA_DIRECT_UPLOAD_COMPLETION_LEASE:5m}
+    result-lifetime: ${MEDIA_DIRECT_UPLOAD_RESULT_LIFETIME:24h}
   upload-recovery:
     enabled: ${MEDIA_UPLOAD_RECOVERY_ENABLED:false}
     fixed-delay: ${MEDIA_UPLOAD_RECOVERY_FIXED_DELAY:1m}
