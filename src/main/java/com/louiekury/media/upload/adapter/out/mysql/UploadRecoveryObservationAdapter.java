@@ -1,7 +1,7 @@
 package com.louiekury.media.upload.adapter.out.mysql;
 
-import com.louiekury.media.upload.adapter.out.persistence.UploadJobJpaRepository;
-import com.louiekury.media.upload.adapter.out.persistence.UploadJobPersistenceMapper;
+import com.louiekury.media.upload.adapter.out.mysql.mapper.UploadJobPersistenceMapper;
+import com.louiekury.media.upload.adapter.out.mysql.repository.UploadJobJpaRepository;
 import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto.Status;
 import com.louiekury.media.upload.application.port.out.RecordUploadRecoveryObservationPort;
 import java.time.Instant;

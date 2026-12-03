@@ -5,6 +5,7 @@ import com.louiekury.media.upload.adapter.in.scheduler.UploadRecoverySchedulerAd
 import com.louiekury.media.upload.application.model.UploadJobCursor;
 import com.louiekury.media.upload.application.model.UploadRecoveryCheckpoint;
 import com.louiekury.media.upload.application.port.in.command.RecheckUploadJobsUseCase;
+import com.louiekury.media.upload.application.port.in.command.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverPreparedUploadJobsResultDto;
 import com.louiekury.media.upload.application.port.in.dto.RecoverPreparedUploadJobsResultDto.JobResultDto;
@@ -13,8 +14,6 @@ import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResult
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.application.port.out.RecordUploadRecoveryObservationPort;
 import com.louiekury.media.upload.application.port.out.UploadRecoveryCheckpointPort;
-import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobService;
-import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.domain.UploadJob;
 import java.time.Clock;
 import java.time.Duration;

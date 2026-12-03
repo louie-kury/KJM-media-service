@@ -4,13 +4,13 @@ import com.louiekury.media.storage.application.createmediastorage.CreateMediaSto
 import com.louiekury.media.storage.application.port.in.query.GetMediaObjectUseCase;
 import com.louiekury.media.upload.adapter.out.client.S3DirectUploadPresignAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.DirectUploadSessionJdbcAdapter;
-import com.louiekury.media.upload.application.completeuploadjob.CompleteUploadJobUseCase;
-import com.louiekury.media.upload.application.createuploadjob.CreateUploadJobUseCase;
+import com.louiekury.media.upload.application.port.in.command.CompleteUploadJobUseCase;
+import com.louiekury.media.upload.application.port.in.command.CreateUploadJobUseCase;
+import com.louiekury.media.upload.application.port.in.command.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
 import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.application.port.out.PresignDirectUploadPort;
 import com.louiekury.media.upload.application.port.out.PublishDirectMediaPort;
-import com.louiekury.media.upload.application.recoveruploadjob.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.application.service.command.DirectUploadService;
 import java.time.Clock;
 import java.time.Duration;
