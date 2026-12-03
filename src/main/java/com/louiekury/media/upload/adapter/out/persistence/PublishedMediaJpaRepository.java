@@ -64,4 +64,38 @@ public interface PublishedMediaJpaRepository extends JpaRepository<PublishedMedi
         @Param("uuid") String uuid,
         @Param("createdAt") LocalDateTime createdAt
     );
+
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
+    @Query(value = """
+            SELECT m.* FROM media m
+            JOIN upload_job j ON j.job_uuid = m.upload_job_uuid AND j.idempotency_key IS NULL
+            JOIN direct_upload_session d ON d.upload_uuid = j.job_uuid
+                AND d.uploader_uuid = j.uploader_uuid AND BIN_TO_UUID(d.uploader_uuid) = m.uploader_uuid
+            WHERE j.job_uuid = :jobId AND d.completed_at IS NOT NULL AND CAST(j.status AS BINARY) = 'COMPLETED'
+                AND CAST(j.media_usage AS BINARY) = 'POST_ATTACHMENT'
+            """, nativeQuery = true)
+    Optional<PublishedMediaJpaEntity> findPublishedDirectUpload(@Param("jobId") byte[] jobId);
+
+    @Modifying
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Query(value = """
+            INSERT INTO media (
+                uuid, uploader_uuid, upload_job_uuid, object_key, media_usage, file_name,
+                content_type, file_size, created_at, updated_at
+            )
+            SELECT :uuid, BIN_TO_UUID(j.uploader_uuid), j.job_uuid, j.object_key, j.media_usage, j.file_name,
+                j.content_type, j.file_size, :createdAt, :createdAt
+            FROM upload_job j
+            JOIN direct_upload_session d ON d.upload_uuid = j.job_uuid AND d.uploader_uuid = j.uploader_uuid
+                AND CAST(d.file_name AS BINARY) = CAST(j.file_name AS BINARY)
+                AND CAST(d.content_type AS BINARY) = CAST(j.content_type AS BINARY) AND d.size_bytes = j.file_size
+            WHERE j.job_uuid = :jobId AND d.completed_at IS NOT NULL AND CAST(j.status AS BINARY) = 'COMPLETED'
+                AND CAST(j.media_usage AS BINARY) = 'POST_ATTACHMENT' AND j.idempotency_key IS NULL
+            ON DUPLICATE KEY UPDATE id = media.id
+            """, nativeQuery = true)
+    int insertCompletedDirectUpload(
+        @Param("jobId") byte[] jobId,
+        @Param("uuid") String uuid,
+        @Param("createdAt") LocalDateTime createdAt
+    );
 }
