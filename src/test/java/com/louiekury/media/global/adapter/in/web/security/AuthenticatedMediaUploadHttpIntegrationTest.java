@@ -95,7 +95,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     private static final AtomicReference<MediaAccessEntry> ENTRY = new AtomicReference<>();
     private static final AtomicReference<PostMediaAccess> ACCESS = new AtomicReference<>();
     private static final AtomicInteger OBJECT_READS = new AtomicInteger();
-    private static final AtomicInteger OBJECT_CLOSES = new AtomicInteger();
+    private static final AtomicReference<Runnable> OBJECT_CLOSED = new AtomicReference<>();
     private static final AtomicReference<StorageFailure> OBJECT_FAILURE = new AtomicReference<>();
     private static final AtomicReference<UUID> POST_VIEWER = new AtomicReference<>();
     private static final AtomicReference<InputStream> STREAM = new AtomicReference<>();
@@ -145,11 +145,14 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                     case "post-video" -> MP4;
                     default -> throw new AssertionError("unknown object");
                 };
+                var onClose = OBJECT_CLOSED.get();
                 return new ByteArrayInputStream(content) {
                     @Override
                     public void close() throws IOException {
-                        OBJECT_CLOSES.incrementAndGet();
                         super.close();
+                        if (onClose != null) {
+                            onClose.run();
+                        }
                     }
                 };
             });
@@ -205,7 +208,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         ACCESS.set(null);
         ENTRY.set(null);
         OBJECT_READS.set(0);
-        OBJECT_CLOSES.set(0);
+        OBJECT_CLOSED.set(null);
         OBJECT_FAILURE.set(null);
         POST_VIEWER.set(null);
         STREAM.set(null);
@@ -510,6 +513,12 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         var metadata = send(authenticated(HttpRequest.newBuilder(detail)));
         assertEquals(200, metadata.statusCode());
         assertMediaDetail(metadata.body(), "photo.png", "POST_ATTACHMENT");
+        var objectClosed = new CountDownLatch(1);
+        var closeCount = new AtomicInteger();
+        OBJECT_CLOSED.set(() -> {
+            closeCount.incrementAndGet();
+            objectClosed.countDown();
+        });
         var result = CLIENT
             .send(authenticated(HttpRequest.newBuilder(file)).build(), HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(200, result.statusCode());
@@ -517,7 +526,8 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         assertEquals("private, no-cache", result.headers().firstValue("Cache-Control").orElseThrow());
         assertEquals("image/png", result.headers().firstValue("Content-Type").orElseThrow());
         assertTrue(result.headers().firstValue("Content-Disposition").orElseThrow().startsWith("inline"));
-        assertEquals(1, OBJECT_CLOSES.get());
+        assertTrue(objectClosed.await(5, TimeUnit.SECONDS), "미디어 스트림이 닫히지 않았습니다");
+        assertEquals(1, closeCount.get());
         var abandoned = send(authenticated(HttpRequest.newBuilder(detail).DELETE()));
         assertEquals(204, abandoned.statusCode());
         assertTrue(abandoned.body().isEmpty());
