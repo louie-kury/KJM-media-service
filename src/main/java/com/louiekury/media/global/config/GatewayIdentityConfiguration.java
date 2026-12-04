@@ -16,9 +16,9 @@ import org.springframework.core.Ordered;
 class GatewayIdentityConfiguration {
     @Bean
     FilterRegistrationBean<GatewayIdentityFilter> gatewayIdentityFilter(
-        @Value("${media.security.internal-token-secret:}") String encodedSecret
+        @Value("${media.security.internal-token-secret:}") String secret
     ) {
-        var verifier = new GatewayIdentityVerifier(encodedSecret, Clock.systemUTC());
+        var verifier = new GatewayIdentityVerifier(secret, Clock.systemUTC());
         var registration = new FilterRegistrationBean<>(new GatewayIdentityFilter(verifier));
         registration.addUrlPatterns(GatewayIdentityFilter.UPLOAD_PATH, GatewayIdentityFilter.UPLOAD_PATH + "/*");
         registration.setDispatcherTypes(DispatcherType.REQUEST);

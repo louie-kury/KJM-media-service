@@ -8,7 +8,7 @@ Java 17, Spring Boot 4.1.2와 Gradle wrapper 9.9.2를 사용합니다. 최초 �
 
 - `MYSQL_URL`, `MYSQL_USERNAME`, `MYSQL_PASSWORD`는 미디어 MySQL 연결 정보입니다.
 - `MEDIA_PORT`는 HTTP 포트이며 기본값은 `8082`입니다.
-- `MEDIA_INTERNAL_TOKEN_SECRET`에는 Gateway와 미디어가 공유하는 내부 서명용 32바이트 비밀을 표준 Base64로 인코딩해 주입합니다. 실제 값은 비밀 저장소에서 주입합니다. 비워 두면 업로드 인증이 거부되고, 잘못된 형식이나 길이의 값은 서버 시작 시 거부됩니다.
+- `MEDIA_INTERNAL_TOKEN_SECRET`은 Gateway의 `GATEWAY_INTERNAL_TOKEN_SECRET`과 같은 원문 값으로 설정합니다. Base64 형태의 값이나 앞뒤 공백도 그대로 UTF-8 바이트로 변환하며 최소 32바이트가 필요합니다. 미설정 또는 빈 값이면 내부 토큰 인증이 실패하며, 값이 있고 32바이트 미만이면 서버 시작 시 설정 오류가 발생합니다. 실제 배포 값은 승인된 비밀 관리 경로로 주입합니다. 로컬 검증에는 합성 키만 사용합니다.
 - Hikari는 새 연결마다 `SET SESSION lc_messages = 'en_US'`를 실행합니다. MySQL 오류 1062의 진단에서 위반한 제약 이름을 식별하기 위한 세션 설정입니다.
 - `AWS_S3_BUCKET`은 미디어 버킷 이름이고 `AWS_REGION`은 버킷 리전입니다. 지정된 객체 경로가 있으면 `AWS_S3_PREFIX`에 입력합니다.
 - 기존 실행 설정의 `MEDIA_S3_BUCKET`은 Spring에서 버킷 설정을 직접 덮어쓰므로 `AWS_S3_BUCKET`으로 이름을 바꾸고 이전 변수를 제거합니다.
@@ -21,7 +21,9 @@ DB에 아래 마이그레이션을 적용한 후 `.\gradlew.bat bootRun`으로 �
 
 Gateway는 `POST /media-service/api/media`를 미디어의 `POST /api/media`로 전달합니다. 업로드 요청은 multipart의 `file` 파일 하나와 `usage` 텍스트 하나, 필수 `Idempotency-Key` 헤더를 보냅니다. 사용처는 `MEMBER_PROFILE`, `PET_PROFILE`, `POST_ATTACHMENT`, `HEALTH_ATTACHMENT`, `CONSULTATION_ATTACHMENT` 중 하나입니다. MP4는 `POST_ATTACHMENT`에서만 허용됩니다. HTTP에서 파일은 최대 100,000,000바이트, multipart 전체 요청은 최대 101,000,000바이트이며 형식별 파일 크기 검사를 추가로 거칩니다.
 
-Gateway가 전달한 `X-Account-Id`와 `X-Internal-Token`은 각각 하나여야 합니다. 미디어는 내부 JWT의 HS256 서명, 발급자 `gateway`, 대상 `media-service`, 발급과 만료 시각을 확인합니다. 토큰 수명은 최대 60초이며 토큰의 `sub`와 `accountId`가 헤더의 같은 UUID와 일치해야 합니다. 업로더는 이렇게 검증한 계정에서 정합니다.
+Gateway가 전달한 `X-Account-Id`와 `X-Internal-Token`은 각각 하나여야 합니다. 내부 토큰은 Bearer 접두사가 없는 compact JWT입니다. 미디어는 공유 키의 UTF-8 길이에 따라 32~47바이트에서 HS256, 48~63바이트에서 HS384, 64바이트 이상에서 HS512를 검증에 사용합니다.
+
+미디어는 발급자 `iss=gateway`, 대상 배열 `aud=["media-service"]`, UUID 형식의 `jti`, 초 단위 발급·만료 시각 `iat`와 `exp`를 확인합니다. 발급 시각은 현재보다 최대 5초까지 앞설 수 있습니다. 만료 시각은 현재와 발급 시각보다 뒤여야 하며, 미디어가 허용하는 수명 상한은 300초입니다. Gateway의 기본 및 개발 발급 수명은 60초입니다. 토큰의 `sub`와 `accountId`는 헤더의 UUID와 일치해야 하며, 업로더는 검증된 계정에서 정합니다. [Gateway 공통 내부 토큰 계약](https://github.com/louie-kury/gateway/blob/2801a8b2ecbc460e3269b7ae12c8ae3db74b0161/docs/requirements.md#내부-토큰)
 
 파일 저장과 공개 행 저장이 확인되면 `201 Created`를 반환합니다. `Location`은 `/media-service/api/media/{mediaId}`이고 `data`에는 공개 `mediaId`, 파일명, MIME, 크기, `fileUrl`, 용도, `READY` 상태, 생성 시각이 들어갑니다.
 

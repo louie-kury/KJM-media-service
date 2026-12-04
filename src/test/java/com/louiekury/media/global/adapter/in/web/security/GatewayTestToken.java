@@ -4,13 +4,13 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.UUID;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 final class GatewayTestToken {
-    private static final byte[] TEST_KEY = "0123456789abcdef".repeat(2).getBytes(StandardCharsets.UTF_8);
     private static final Base64.Encoder BASE64_URL = Base64.getUrlEncoder().withoutPadding();
-    static final String ENCODED_SECRET = Base64.getEncoder().encodeToString(TEST_KEY);
+    static final String TEST_SECRET = "0123456789abcdef".repeat(2);
 
     private GatewayTestToken() {
     }
@@ -21,7 +21,7 @@ final class GatewayTestToken {
 
     static String claims(String sub, String accountId, String issuer, String audience, Instant iat, int ttlSeconds) {
         return """
-            {"sub":"%s","accountId":"%s","iss":"%s","aud":["%s"],"iat":%d,"exp":%d,"jti":"fixture"}
+            {"sub":"%s","accountId":"%s","iss":"%s","aud":["%s"],"iat":%d,"exp":%d,"jti":"%s"}
             """
             .formatted(
                 sub,
@@ -29,19 +29,20 @@ final class GatewayTestToken {
                 issuer,
                 audience,
                 iat.getEpochSecond(),
-                iat.plusSeconds(ttlSeconds).getEpochSecond()
+                iat.plusSeconds(ttlSeconds).getEpochSecond(),
+                UUID.randomUUID()
             );
     }
 
     static String sign(String payload, String algorithm) {
-        return sign(payload, algorithm, TEST_KEY);
+        return sign(payload, algorithm, TEST_SECRET.getBytes(StandardCharsets.UTF_8));
     }
 
     static String forged(String payload) {
         return sign(payload, "HS256", "f".repeat(32).getBytes(StandardCharsets.UTF_8));
     }
 
-    private static String sign(String payload, String algorithm, byte[] key) {
+    static String sign(String payload, String algorithm, byte[] key) {
         String input = encode("{\"alg\":\"" + algorithm + "\"}") + "." + encode(payload);
         try {
             String macName = "HmacSHA" + algorithm.substring(2);
