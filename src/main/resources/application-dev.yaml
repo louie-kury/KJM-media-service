@@ -1,11 +1,4 @@
-media:
-  web:
-    gateway-base-url: ${MEDIA_GATEWAY_BASE_URL:http://localhost:8080}
-
 springdoc:
-  api-docs:
-    enabled: true
-    path: /api/docs
   swagger-ui:
     enabled: true
     disable-swagger-default-url: true

@@ -51,6 +51,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -112,7 +113,34 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
 
     @BeforeAll
     static void startMediaHttpServer() {
-        context = new SpringApplicationBuilder(MediaApplication.class).initializers(app -> {
+        context = openMediaHttpServer("--spring.profiles.active=dev");
+        uploadUri = serverUri(context).resolve("/api/media");
+    }
+
+    private static ConfigurableApplicationContext openMediaHttpServer(String... overrides) {
+        var arguments = new ArrayList<>(
+            List
+                .of(
+                    "--server.address=127.0.0.1",
+                    "--server.port=0",
+                    "--spring.cloud.discovery.enabled=false",
+                    "--eureka.client.enabled=false",
+                    "--spring.datasource.url=jdbc:mysql://127.0.0.1:3306/media_test",
+                    "--spring.datasource.username=test",
+                    "--spring.datasource.password=test",
+                    "--spring.jpa.database-platform=org.hibernate.dialect.MySQLDialect",
+                    "--spring.jpa.properties.hibernate.boot.allow_jdbc_metadata_access=false",
+                    "--spring.jpa.hibernate.ddl-auto=none",
+                    "--spring.servlet.multipart.max-file-size=1KB",
+                    "--spring.servlet.multipart.max-request-size=4KB",
+                    "--media.s3.bucket=test-bucket",
+                    "--media.s3.region=ap-northeast-2",
+                    "--media.direct-upload.enabled=true",
+                    "--media.security.internal-token-secret=" + GatewayTestToken.TEST_SECRET
+                )
+        );
+        arguments.addAll(List.of(overrides));
+        return new SpringApplicationBuilder(MediaApplication.class).initializers(app -> {
             var registry = (BeanDefinitionRegistry) app.getBeanFactory();
             registerDirectUploadFixtures(registry);
             primary(registry, MediaAccessStorePort.class, ReadStore::new);
@@ -170,29 +198,11 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
             });
             stub.setPrimary(true);
             registry.registerBeanDefinition("testUploadMediaUseCase", stub);
-        })
-            .web(WebApplicationType.SERVLET)
-            .run(
-                "--spring.profiles.active=dev",
-                "--server.address=127.0.0.1",
-                "--server.port=0",
-                "--spring.cloud.discovery.enabled=false",
-                "--eureka.client.enabled=false",
-                "--spring.datasource.url=jdbc:mysql://127.0.0.1:3306/media_test",
-                "--spring.datasource.username=test",
-                "--spring.datasource.password=test",
-                "--spring.jpa.database-platform=org.hibernate.dialect.MySQLDialect",
-                "--spring.jpa.properties.hibernate.boot.allow_jdbc_metadata_access=false",
-                "--spring.jpa.hibernate.ddl-auto=none",
-                "--spring.servlet.multipart.max-file-size=1KB",
-                "--spring.servlet.multipart.max-request-size=4KB",
-                "--media.s3.bucket=test-bucket",
-                "--media.s3.region=ap-northeast-2",
-                "--media.direct-upload.enabled=true",
-                "--media.security.internal-token-secret=" + GatewayTestToken.TEST_SECRET
-            );
-        uploadUri = URI
-            .create("http://127.0.0.1:" + context.getEnvironment().getProperty("local.server.port") + "/api/media");
+        }).web(WebApplicationType.SERVLET).run(arguments.toArray(String[]::new));
+    }
+
+    private static URI serverUri(ConfigurableApplicationContext server) {
+        return URI.create("http://127.0.0.1:" + server.getEnvironment().getProperty("local.server.port"));
     }
 
     @AfterAll
@@ -849,8 +859,40 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     }
 
     @Test
+    @DisplayName("활성 프로필 없이 OpenAPI 문서와 Bearer 인증 정보가 제공된다")
+    void servesOpenApiWithBearerSecurityWithoutActiveProfile() throws Exception {
+        try (var server = openMediaHttpServer()) {
+            assertEquals(0, server.getEnvironment().getActiveProfiles().length);
+            URI baseUri = serverUri(server);
+            var response = send(HttpRequest.newBuilder(baseUri.resolve("/api/docs")));
+            assertEquals(200, response.statusCode());
+            var spec = JsonMapper.builder().build().readTree(response.body());
+            var bearerAuth = spec.at("/components/securitySchemes/bearerAuth");
+            assertEquals("http", bearerAuth.path("type").asString());
+            assertEquals("bearer", bearerAuth.path("scheme").asString());
+            assertEquals("JWT", bearerAuth.path("bearerFormat").asString());
+            assertTrue(spec.at("/paths/~1api~1media/post/security/0").has("bearerAuth"));
+            var readSecurity = spec.at("/paths/~1api~1media~1{mediaId}/get/security");
+            assertEquals(2, readSecurity.size());
+            assertTrue(readSecurity.path(0).has("bearerAuth"));
+            assertTrue(readSecurity.path(1).isObject() && readSecurity.path(1).isEmpty());
+            assertEquals(404, send(HttpRequest.newBuilder(baseUri.resolve("/swagger-ui/index.html"))).statusCode());
+        }
+    }
+
+    @Test
+    @DisplayName("OpenAPI 문서를 명시적으로 끄면 API 문서 경로가 열리지 않는다")
+    void doesNotServeOpenApiWhenDisabled() throws Exception {
+        try (var server = openMediaHttpServer("--springdoc.api-docs.enabled=false")) {
+            var response = send(HttpRequest.newBuilder(serverUri(server).resolve("/api/docs")));
+            assertEquals(404, response.statusCode());
+        }
+    }
+
+    @Test
     @DisplayName("개발 OpenAPI에서 multipart 요청과 업로드·상세 조회의 응답 스키마를 유지한다")
     void usesPublishedDetailSchemaForUploadAndRead() throws Exception {
+        assertEquals(200, send(HttpRequest.newBuilder(uploadUri.resolve("/swagger-ui/index.html"))).statusCode());
         var response = send(HttpRequest.newBuilder(uploadUri.resolve("/api/docs")));
         assertEquals(200, response.statusCode());
         var spec = JsonMapper.builder().build().readTree(response.body());

@@ -19,6 +19,8 @@ spring:
       max-request-size: 101000000B
 
 media:
+  web:
+    gateway-base-url: ${MEDIA_GATEWAY_BASE_URL:http://localhost:8080}
   security:
     internal-token-secret: ${MEDIA_INTERNAL_TOKEN_SECRET:}
   s3:
@@ -40,7 +42,8 @@ media:
 
 springdoc:
   api-docs:
-    enabled: false
+    enabled: true
+    path: /api/docs
   swagger-ui:
     enabled: false
 
