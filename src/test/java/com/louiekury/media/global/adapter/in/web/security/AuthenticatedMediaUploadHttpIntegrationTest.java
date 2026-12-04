@@ -186,7 +186,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                 "--media.s3.bucket=test-bucket",
                 "--media.s3.region=ap-northeast-2",
                 "--media.direct-upload.enabled=true",
-                "--media.security.internal-token-secret=" + GatewayTestToken.ENCODED_SECRET
+                "--media.security.internal-token-secret=" + GatewayTestToken.TEST_SECRET
             );
         uploadUri = URI
             .create("http://127.0.0.1:" + context.getEnvironment().getProperty("local.server.port") + "/api/media");
@@ -901,7 +901,11 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                     .header("X-Account-Id", accountId)
                     .header("X-Internal-Token", GatewayTestToken.forged(payload)),
                 authenticatedRequest(PNG).header("X-Account-Id", UUID.randomUUID().toString()),
-                authenticatedRequest(PNG).header("X-Internal-Token", GatewayTestToken.valid(accountId, now))
+                authenticatedRequest(PNG).header("X-Internal-Token", GatewayTestToken.valid(accountId, now)),
+                authenticatedRequest(PNG).header("X-Account-Id", accountId),
+                request(PNG)
+                    .header("X-Account-Id", accountId)
+                    .header("X-Internal-Token", "Bearer " + GatewayTestToken.valid(accountId, now))
             );
         for (HttpRequest.Builder attempt : attempts) {
             HttpResponse<String> result = send(attempt);
