@@ -861,7 +861,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     @Test
     @DisplayName("활성 프로필 없이 OpenAPI 문서와 Bearer 인증 정보가 제공된다")
     void servesOpenApiWithBearerSecurityWithoutActiveProfile() throws Exception {
-        try (var server = openMediaHttpServer()) {
+        try (var server = openMediaHttpServer("--spring.profiles.active=")) {
             assertEquals(0, server.getEnvironment().getActiveProfiles().length);
             URI baseUri = serverUri(server);
             var response = send(HttpRequest.newBuilder(baseUri.resolve("/api/docs")));
