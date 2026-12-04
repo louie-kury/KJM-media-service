@@ -4,18 +4,19 @@
 
 Java 17, Spring Boot 4.1.2와 Gradle wrapper 9.9.2를 사용합니다. 최초 실행 시 Gradle 배포본과 의존성을 다운로드해야 할 수 있습니다.
 
-로컬에서는 `.env.example`을 참고해 `.env`를 작성하고 IDE 실행 설정 등으로 환경 변수를 주입합니다.
+## 개발 서버 실행
+
+[개발 배포 워크플로](.github/workflows/deploy-dev.yml)는 개발 서버의 Compose 설정으로 `media-service` 컨테이너를 실행하고 `SPRING_PROFILES_ACTIVE=dev`를 전달합니다. Spring은 Compose가 컨테이너에 주입한 환경 변수를 읽습니다. 서비스 기동과 실제 API·MySQL·S3 연동은 개발 서버에서 검증합니다.
 
 - `MYSQL_URL`, `MYSQL_USERNAME`, `MYSQL_PASSWORD`는 미디어 MySQL 연결 정보입니다.
 - `MEDIA_PORT`는 HTTP 포트이며 기본값은 `8082`입니다.
-- `MEDIA_INTERNAL_TOKEN_SECRET`은 Gateway의 `GATEWAY_INTERNAL_TOKEN_SECRET`과 같은 원문 값으로 설정합니다. Base64 형태의 값이나 앞뒤 공백도 그대로 UTF-8 바이트로 변환하며 최소 32바이트가 필요합니다. 미설정 또는 빈 값이면 내부 토큰 인증이 실패하며, 값이 있고 32바이트 미만이면 서버 시작 시 설정 오류가 발생합니다. 실제 배포 값은 승인된 비밀 관리 경로로 주입합니다. 로컬 검증에는 합성 키만 사용합니다.
+- `MEDIA_INTERNAL_TOKEN_SECRET`은 Gateway의 `GATEWAY_INTERNAL_TOKEN_SECRET`과 같은 원문 값으로 설정합니다. Base64 형태의 값이나 앞뒤 공백도 그대로 UTF-8 바이트로 변환하며 최소 32바이트가 필요합니다. 미설정 또는 빈 값이면 내부 토큰 인증이 실패하며, 값이 있고 32바이트 미만이면 서버 시작 시 설정 오류가 발생합니다. 실제 배포 값은 승인된 비밀 관리 경로로 주입합니다.
 - Hikari는 새 연결마다 `SET SESSION lc_messages = 'en_US'`를 실행합니다. MySQL 오류 1062의 진단에서 위반한 제약 이름을 식별하기 위한 세션 설정입니다.
 - `AWS_S3_BUCKET`은 미디어 버킷 이름이고 `AWS_REGION`은 버킷 리전입니다. 지정된 객체 경로가 있으면 `AWS_S3_PREFIX`에 입력합니다.
 - 기존 실행 설정의 `MEDIA_S3_BUCKET`은 Spring에서 버킷 설정을 직접 덮어쓰므로 `AWS_S3_BUCKET`으로 이름을 바꾸고 이전 변수를 제거합니다.
 - AWS 자격 증명은 AWS SDK의 기본 자격 증명 공급 체인을 통해 제공합니다.
-- 로컬 SSO를 사용하면 `AWS_PROFILE`에 설정한 프로필 이름으로 `aws sso login --profile <프로필명>`을 실행합니다.
 
-DB에 아래 마이그레이션을 적용한 후 `.\gradlew.bat bootRun`으로 실행합니다.
+개발 서버에서 검증하기 전에 [MySQL 마이그레이션](#mysql-마이그레이션) 적용 여부를 확인합니다.
 
 ## 인증 업로드
 
@@ -121,72 +122,12 @@ S3 수명주기 규칙은 접두사를 포함한 `direct-upload-candidates/`에�
 현재 Gateway `main`은 외부 토큰을 공유 HMAC 키로 검증하지만 Auth `dev`는 RS256/JWKS 계약을 사용합니다. 현재 Gateway의 내부 토큰에는 미디어가 요구하는 발급자와 대상이 없고, 기본 미디어 라우트는 비활성 상태입니다. 팀 Gateway의 미디어 라우트와 Auth 연동 설정을 반영한 뒤 다음 순서로 실제 연동을 검증합니다.
 
 1. 테스트 계정으로 Auth에 로그인해 외부 토큰을 받습니다. Gateway가 합의된 RS256 서명과 발급자·대상·만료를 검증하고, 클라이언트가 제공한 내부 헤더를 교체하도록 연결합니다.
-2. Gateway와 미디어에 같은 내부 서명용 키를 주입하고 계정과 발급자·대상이 들어간 내부 토큰을 전달합니다. 미디어 라우트를 열고 `/media-service` 접두사를 제거합니다. 로컬에서는 Gateway가 접근할 수 있는 미디어 HTTP 주소를 지정할 수 있습니다. `lb://media-service`를 사용하려면 미디어의 Eureka 등록을 먼저 구성·확인합니다.
+2. Gateway와 미디어에 같은 내부 서명용 키를 주입하고 계정과 발급자·대상이 들어간 내부 토큰을 전달합니다. 미디어 라우트를 열고 `/media-service` 접두사를 제거합니다. `lb://media-service`를 사용하려면 미디어의 Eureka 등록을 먼저 구성·확인합니다.
 3. Gateway의 `POST /media-service/api/media`에 로그인 Bearer 토큰, 파일, 용도, 요청 키를 보내 `201 READY`와 업로더를 확인합니다. 같은 요청을 다시 보내 공개 ID가 같고 S3 객체가 하나인지 확인합니다.
 4. 같은 계정으로 Location과 fileUrl을 열고 파일 바이트와 캐시 헤더를 확인합니다. 다른 계정은 미연결 파일의 두 GET 모두 404여야 합니다. 본인이 DELETE를 두 번 보내 각각 204를 받은 뒤 이전 URL의 404를 확인합니다.
 5. 게시판 연동이 준비되면 별도의 파일을 실제 글에 연결하고 비회원 공개 조회, 숨김·삭제 직후 같은 ETag와 이전 URL로 다시 조회했을 때의 차단, 연결 파일 포기 시 409를 확인합니다. 팀 Eureka에 미디어가 등록되고 Gateway의 미디어 라우트가 적용된 것을 확인한 뒤, 실제 Auth 토큰으로 Swagger의 Execute를 실행해 Gateway 경유를 검증합니다.
 
-Windows에서 테스트:
-
-```powershell
-.\gradlew.bat test
-```
-
-이 명령은 파일 검사·저장·읽기, 준비 커밋과 PUT 및 완료 기록의 순서, 복구와 실패 처리, 루프백 HTTP 통신 및 ArchUnit 구조 규칙을 검사합니다. AWS SDK 저장·조회·키 충돌 검사는 격리된 Spring Boot 3 실행 환경의 테스트 전용 S3Mock을 사용합니다. `check`와 `build`도 이 테스트들을 포함합니다. 별도 S3 서버나 실제 AWS 자격 증명은 필요하지 않습니다. 일반 테스트 결과는 `build/reports/tests/test/index.html`에서, S3Mock 테스트 결과는 `build/reports/tests/s3MockTest/index.html`에서 확인합니다.
-
-테스트를 환경별로 확인할 때는 다음 명령을 사용합니다.
-
-| 명령 | 실행 범위 |
-| --- | --- |
-| `.\gradlew.bat test -x s3MockTest` | 단위·구조 검사와 전용 서버가 필요 없는 통합 검사. 실제 시그니처 판별, Spring Bean 조립, 루프백 HTTP 통신을 포함합니다. |
-| `.\gradlew.bat test --tests '*ArchitectureConventionTest' -x s3MockTest` | 미디어 구조 검사와 허용·위반 예제만 실행합니다. |
-| `.\gradlew.bat s3MockTest` | S3Mock과 AWS SDK를 연결하는 저장·읽기 통합 검사와 S3 읽기의 루프백 HTTP·입력 검증 7건 |
-| `.\gradlew.bat mysqlTest --rerun` | 격리 MySQL 통합 검사를 실행합니다. 선택 설정으로 외부 루프백 S3Mock과의 조합 검사를 포함합니다. |
-
-각 태스크의 JUnit XML은 `build/test-results/<태스크명>/TEST-*.xml`에 생성됩니다.
-
-`ArchitectureConventionTest`는 운영 클래스에서 `com.louiekury.media.<업무 모듈>.<계층>`의 계층이 `application`, `domain`, `adapter` 중 하나인 패키지를 찾아 새 업무 모듈도 자동으로 확인합니다. 루트의 `global`, `config`, `shared`, `domain`은 공통 패키지로 취급합니다. 모듈 간 참조는 상대 모듈의 공개 입력 포트와 그 시그니처에서 사용하는 공개 애플리케이션 모델을 통해 연결합니다.
-
-Java 서식은 `src/main/java`와 `src/test/java`에 적용합니다. `.\gradlew.bat spotlessApply`로 서식을 적용한 뒤 다음 명령으로 변경 없이 검사합니다.
-
-```powershell
-.\gradlew.bat spotlessCheck checkstyleMain checkstyleTest checkJavaFileEncoding
-```
-
-`check`에도 위 서식 검사가 포함됩니다. Spotless는 [Eclipse 프로필](gradle/quality/format/eclipse-formatter.xml)로 들여쓰기와 줄바꿈을 맞추고 import를 정리합니다. [Checkstyle 규칙](gradle/quality/checkstyle/checkstyle.xml)이 보고한 120자 초과, 탭, 와일드카드 import, 중괄호 누락은 파일과 줄을 확인해 수정합니다. 파일은 UTF-8(BOM 없음)과 LF로 저장해야 하며, Git은 Java 체크아웃에도 LF를 적용합니다.
-
-현재 적용된 줄 길이 예외는 0건입니다. 나눌 수 없는 URL이나 외부 계약값에 예외가 필요하면 [Checkstyle 예외 목록](gradle/quality/checkstyle/suppressions.xml)에 파일 하나를 특정하는 경로 정규식(`^`·`$` 사용)과 정확한 줄 번호 하나를 지정합니다. 검사 클래스는 `checks="^com\.puppycrawl\.tools\.checkstyle\.checks\.sizes\.LineLengthCheck$"`로 제한합니다. 값과 줄을 나눌 수 없는 이유를 주석에 적고, 앞뒤 줄의 길이 위반이 계속 검출되는지 확인합니다.
-
-실제 MySQL 통합 테스트는 일반 `test`에서 제외되며 별도로 실행합니다. 테스트는 접속한 서버에 임의 이름의 `media_test_...` 데이터베이스를 생성하고 마이그레이션과 데이터 접근을 검증한 뒤 삭제합니다. **애플리케이션 데이터가 없는 격리된 테스트 전용 MySQL 서버**를 사용하세요. 테스트 연결 계정에는 임시 DB의 생성·삭제와 데이터·스키마 변경 권한, `performance_schema.session_variables` 조회 권한, 뷰 조회용 임시 계정의 생성·삭제 및 뷰 `SELECT` 부여 권한이 필요합니다. 강제 종료 시 임시 DB나 계정이 남을 수 있습니다.
-
-필수 환경 변수는 `MEDIA_TEST_JDBC_URL`, `MEDIA_TEST_DB_USER`, `MEDIA_TEST_DB_PASSWORD`입니다. JDBC URL에 기존 데이터베이스 이름은 선택 사항입니다. 예를 들어 이름이 없는 `jdbc:mysql://127.0.0.1:3306/` 또는 기존 데이터베이스를 지정한 `jdbc:mysql://127.0.0.1:3306/mysql`을 사용할 수 있습니다. 아래 예시의 주소와 사용자 이름은 테스트 환경에 맞게 바꾸세요. 비밀번호는 입력 중 화면에 표시되지 않으며, 기존 프로세스 환경 변수는 실행 후 복원합니다.
-
-```powershell
-$previousMediaTestUrl = $env:MEDIA_TEST_JDBC_URL
-$previousMediaTestUser = $env:MEDIA_TEST_DB_USER
-$previousMediaTestPassword = $env:MEDIA_TEST_DB_PASSWORD
-$previousMediaTestS3Endpoint = $env:MEDIA_TEST_S3_ENDPOINT
-try {
-    $env:MEDIA_TEST_JDBC_URL = 'jdbc:mysql://127.0.0.1:3306/'
-    $env:MEDIA_TEST_DB_USER = 'media_test_user'
-    $secureMediaTestPassword = Read-Host 'MySQL 테스트 계정 비밀번호' -AsSecureString
-    $mediaTestCredential = [System.Management.Automation.PSCredential]::new('media_test_user', $secureMediaTestPassword)
-    $env:MEDIA_TEST_DB_PASSWORD = $mediaTestCredential.GetNetworkCredential().Password
-    # 조합 검사도 실행할 때만 별도로 띄운 S3Mock의 HTTP 포트를 지정합니다.
-    # $env:MEDIA_TEST_S3_ENDPOINT = 'http://127.0.0.1:9090'
-    .\gradlew.bat mysqlTest --rerun
-} finally {
-    $env:MEDIA_TEST_JDBC_URL = $previousMediaTestUrl
-    $env:MEDIA_TEST_DB_USER = $previousMediaTestUser
-    $env:MEDIA_TEST_DB_PASSWORD = $previousMediaTestPassword
-    $env:MEDIA_TEST_S3_ENDPOINT = $previousMediaTestS3Endpoint
-    Remove-Variable secureMediaTestPassword, mediaTestCredential -ErrorAction SilentlyContinue
-}
-```
-
-`mysqlTest`는 Spring Boot 4 애플리케이션과 격리 MySQL을 사용합니다. V1 행을 만든 뒤 V2~V5를 적용해 기존 행과 조회 순서가 보존되는지 확인합니다. 실제 MySQL과 S3 출력 포트 대역을 연결해 DB 커밋 순서, 완료 갱신 경쟁, 완료 커밋 롤백과 응답 유실을 검사합니다. V8에서는 24시간 경계, 관찰 결과 저장 경쟁, 완료 건 제외와 운영 계정의 권한을 검사합니다. 결과는 `build/reports/tests/mysqlTest/index.html`에서 확인합니다. 필수 환경 변수 누락이나 연결·권한 오류가 발생하면 테스트는 실패합니다.
-
-`MEDIA_TEST_S3_ENDPOINT`는 별도 프로세스로 띄운 테스트 전용 S3Mock의 `http://127.0.0.1:<포트>` 주소입니다. 조합 검사는 이 주소에 임시 버킷을 만들고 실제 격리 MySQL과 함께 업로드·복구를 실행합니다. 주소를 비워 두면 조합 검사만 건너뜁니다. `s3MockTest`는 자체 S3Mock을 실행합니다.
+이슈 #59의 서비스 기동과 API·MySQL·S3 연동 검증은 개발 서버에서만 수행합니다. 기존 [CI 자동 검사](.github/workflows/ci.yml)는 워크플로에서 확인할 수 있습니다.
 
 ## 내부 업로드
 
@@ -349,3 +290,67 @@ Get-Content -Raw src/main/resources/db/migration/V9__create_direct_upload_sessio
 ```
 
 V1에서 생성한 행은 파일명·MIME·크기가 모두 NULL입니다. V4 이전 행의 SHA-256도 NULL입니다. 시간은 UTC 기준이며 마이크로초 정밀도를 사용합니다.
+
+## 테스트 코드 개발 참고
+
+기존 테스트 코드를 유지보수할 때 참고하는 Gradle 명령입니다. 실행 환경은 아래의 격리 조건을 따릅니다.
+
+```powershell
+.\gradlew.bat test
+```
+
+이 명령은 파일 검사·저장·읽기, 준비 커밋과 PUT 및 완료 기록의 순서, 복구와 실패 처리, 루프백 HTTP 통신 및 ArchUnit 구조 규칙을 검사합니다. AWS SDK 저장·조회·키 충돌 검사는 격리된 Spring Boot 3 실행 환경의 테스트 전용 S3Mock을 사용합니다. `check`와 `build`도 이 테스트들을 포함합니다. 별도 S3 서버나 실제 AWS 자격 증명은 필요하지 않습니다. 일반 테스트 결과는 `build/reports/tests/test/index.html`에서, S3Mock 테스트 결과는 `build/reports/tests/s3MockTest/index.html`에서 확인합니다.
+
+테스트를 환경별로 확인할 때는 다음 명령을 사용합니다.
+
+| 명령 | 실행 범위 |
+| --- | --- |
+| `.\gradlew.bat test -x s3MockTest` | 단위·구조 검사와 전용 서버가 필요 없는 통합 검사. 실제 시그니처 판별, Spring Bean 조립, 루프백 HTTP 통신을 포함합니다. |
+| `.\gradlew.bat test --tests '*ArchitectureConventionTest' -x s3MockTest` | 미디어 구조 검사와 허용·위반 예제만 실행합니다. |
+| `.\gradlew.bat s3MockTest` | S3Mock과 AWS SDK를 연결하는 저장·읽기 통합 검사와 S3 읽기의 루프백 HTTP·입력 검증 7건 |
+| `.\gradlew.bat mysqlTest --rerun` | 격리 MySQL 통합 검사를 실행합니다. 선택 설정으로 외부 루프백 S3Mock과의 조합 검사를 포함합니다. |
+
+각 태스크의 JUnit XML은 `build/test-results/<태스크명>/TEST-*.xml`에 생성됩니다.
+
+`ArchitectureConventionTest`는 운영 클래스에서 `com.louiekury.media.<업무 모듈>.<계층>`의 계층이 `application`, `domain`, `adapter` 중 하나인 패키지를 찾아 새 업무 모듈도 자동으로 확인합니다. 루트의 `global`, `config`, `shared`, `domain`은 공통 패키지로 취급합니다. 모듈 간 참조는 상대 모듈의 공개 입력 포트와 그 시그니처에서 사용하는 공개 애플리케이션 모델을 통해 연결합니다.
+
+Java 서식은 `src/main/java`와 `src/test/java`에 적용합니다. `.\gradlew.bat spotlessApply`로 서식을 적용한 뒤 다음 명령으로 변경 없이 검사합니다.
+
+```powershell
+.\gradlew.bat spotlessCheck checkstyleMain checkstyleTest checkJavaFileEncoding
+```
+
+`check`에도 위 서식 검사가 포함됩니다. Spotless는 [Eclipse 프로필](gradle/quality/format/eclipse-formatter.xml)로 들여쓰기와 줄바꿈을 맞추고 import를 정리합니다. [Checkstyle 규칙](gradle/quality/checkstyle/checkstyle.xml)이 보고한 120자 초과, 탭, 와일드카드 import, 중괄호 누락은 파일과 줄을 확인해 수정합니다. 파일은 UTF-8(BOM 없음)과 LF로 저장해야 하며, Git은 Java 체크아웃에도 LF를 적용합니다.
+
+현재 적용된 줄 길이 예외는 0건입니다. 나눌 수 없는 URL이나 외부 계약값에 예외가 필요하면 [Checkstyle 예외 목록](gradle/quality/checkstyle/suppressions.xml)에 파일 하나를 특정하는 경로 정규식(`^`·`$` 사용)과 정확한 줄 번호 하나를 지정합니다. 검사 클래스는 `checks="^com\.puppycrawl\.tools\.checkstyle\.checks\.sizes\.LineLengthCheck$"`로 제한합니다. 값과 줄을 나눌 수 없는 이유를 주석에 적고, 앞뒤 줄의 길이 위반이 계속 검출되는지 확인합니다.
+
+실제 MySQL 통합 테스트는 일반 `test`에서 제외되며 별도로 실행합니다. 테스트는 접속한 서버에 임의 이름의 `media_test_...` 데이터베이스를 생성하고 마이그레이션과 데이터 접근을 검증한 뒤 삭제합니다. **애플리케이션 데이터가 없는 격리된 테스트 전용 MySQL 서버**를 사용하세요. 테스트 연결 계정에는 임시 DB의 생성·삭제와 데이터·스키마 변경 권한, `performance_schema.session_variables` 조회 권한, 뷰 조회용 임시 계정의 생성·삭제 및 뷰 `SELECT` 부여 권한이 필요합니다. 강제 종료 시 임시 DB나 계정이 남을 수 있습니다.
+
+필수 환경 변수는 `MEDIA_TEST_JDBC_URL`, `MEDIA_TEST_DB_USER`, `MEDIA_TEST_DB_PASSWORD`입니다. JDBC URL에 기존 데이터베이스 이름은 선택 사항입니다. 예를 들어 이름이 없는 `jdbc:mysql://127.0.0.1:3306/` 또는 기존 데이터베이스를 지정한 `jdbc:mysql://127.0.0.1:3306/mysql`을 사용할 수 있습니다. 아래 예시의 주소와 사용자 이름은 테스트 환경에 맞게 바꾸세요. 비밀번호는 입력 중 화면에 표시되지 않으며, 기존 프로세스 환경 변수는 실행 후 복원합니다.
+
+```powershell
+$previousMediaTestUrl = $env:MEDIA_TEST_JDBC_URL
+$previousMediaTestUser = $env:MEDIA_TEST_DB_USER
+$previousMediaTestPassword = $env:MEDIA_TEST_DB_PASSWORD
+$previousMediaTestS3Endpoint = $env:MEDIA_TEST_S3_ENDPOINT
+try {
+    $env:MEDIA_TEST_JDBC_URL = 'jdbc:mysql://127.0.0.1:3306/'
+    $env:MEDIA_TEST_DB_USER = 'media_test_user'
+    $secureMediaTestPassword = Read-Host 'MySQL 테스트 계정 비밀번호' -AsSecureString
+    $mediaTestCredential = [System.Management.Automation.PSCredential]::new('media_test_user', $secureMediaTestPassword)
+    $env:MEDIA_TEST_DB_PASSWORD = $mediaTestCredential.GetNetworkCredential().Password
+    # 조합 검사도 실행할 때만 별도로 띄운 S3Mock의 HTTP 포트를 지정합니다.
+    # $env:MEDIA_TEST_S3_ENDPOINT = 'http://127.0.0.1:9090'
+    .\gradlew.bat mysqlTest --rerun
+} finally {
+    $env:MEDIA_TEST_JDBC_URL = $previousMediaTestUrl
+    $env:MEDIA_TEST_DB_USER = $previousMediaTestUser
+    $env:MEDIA_TEST_DB_PASSWORD = $previousMediaTestPassword
+    $env:MEDIA_TEST_S3_ENDPOINT = $previousMediaTestS3Endpoint
+    Remove-Variable secureMediaTestPassword, mediaTestCredential -ErrorAction SilentlyContinue
+}
+```
+
+`mysqlTest`는 Spring Boot 4 애플리케이션과 격리 MySQL을 사용합니다. V1 행을 만든 뒤 V2~V5를 적용해 기존 행과 조회 순서가 보존되는지 확인합니다. 실제 MySQL과 S3 출력 포트 대역을 연결해 DB 커밋 순서, 완료 갱신 경쟁, 완료 커밋 롤백과 응답 유실을 검사합니다. V8에서는 24시간 경계, 관찰 결과 저장 경쟁, 완료 건 제외와 운영 계정의 권한을 검사합니다. 결과는 `build/reports/tests/mysqlTest/index.html`에서 확인합니다. 필수 환경 변수 누락이나 연결·권한 오류가 발생하면 테스트는 실패합니다.
+
+`MEDIA_TEST_S3_ENDPOINT`는 별도 프로세스로 띄운 테스트 전용 S3Mock의 `http://127.0.0.1:<포트>` 주소입니다. 조합 검사는 이 주소에 임시 버킷을 만들고 실제 격리 MySQL과 함께 업로드·복구를 실행합니다. 주소를 비워 두면 조합 검사만 건너뜁니다. `s3MockTest`는 자체 S3Mock을 실행합니다.
