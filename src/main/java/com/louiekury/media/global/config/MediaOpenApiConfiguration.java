@@ -10,13 +10,13 @@ import io.swagger.v3.oas.models.servers.Server;
 import java.util.List;
 import org.springdoc.core.customizers.OperationCustomizer;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.GetMapping;
 
 @Configuration(proxyBeanMethods = false)
-@Profile("dev")
+@ConditionalOnProperty(name = "springdoc.api-docs.enabled", havingValue = "true")
 class MediaOpenApiConfiguration {
     @Bean
     OperationCustomizer mediaReadSecurity() {

@@ -113,9 +113,11 @@ S3 수명주기 규칙은 접두사를 포함한 `direct-upload-candidates/`에�
 
 파일 응답은 공개일 때 `Cache-Control: no-cache`, 비공개일 때 `private, no-cache`와 미디어 UUID 기반 ETag를 사용합니다. `If-None-Match`가 일치해도 현재 읽기 권한을 확인하고 저장 객체를 연 뒤에만 304를 반환합니다. MP4의 Range 요청은 전체 파일을 200으로 반환합니다. 스트림은 정상 종료와 전송 실패 모두 닫고, 이미 전송을 시작한 뒤의 장애는 전송 중단으로 기록합니다.
 
-### 개발용 Swagger UI 및 Gateway 검증
+### Swagger UI 및 Gateway 검증
 
-`SPRING_PROFILES_ACTIVE=dev`로 실행하면 미디어 서버에서 Swagger UI는 `/swagger-ui/index.html`, OpenAPI JSON은 `/api/docs`로 열 수 있습니다. `MEDIA_GATEWAY_BASE_URL`에는 Gateway 주소를 지정합니다. 기본값은 `http://localhost:8080`이며 OpenAPI가 `/media-service` 접두사를 붙입니다. 미디어에 직접 연 UI에서 Gateway로 요청하려면 개발 환경의 교차 출처 허용 설정이 필요합니다. Gateway에서 Swagger UI를 집약하면 미디어 문서를 `/media-service/api/docs`에서 불러오고 같은 출처로 API를 요청할 수 있습니다.
+팀 Compose에서 미디어는 기본 설정으로 `/api/docs`에 OpenAPI JSON을 제공합니다. [로컬 Gateway Swagger UI](http://localhost:8080/swagger-ui/index.html?urls.primaryName=media-service)에서 `media-service`를 선택하면 Gateway가 `/media-service/api/docs`에서 문서를 불러옵니다. `Authorize`에서 Bearer 토큰을 입력할 수 있습니다.
+
+미디어 서버 자체의 Swagger UI(`/swagger-ui/index.html`)는 `dev` 프로필에서 활성화됩니다. OpenAPI는 `MEDIA_GATEWAY_BASE_URL`에 `/media-service`를 붙여 API 요청 주소를 구성합니다. 기본 Gateway 주소는 `http://localhost:8080`입니다. 미디어 서버의 UI에서 다른 출처의 Gateway로 요청하는 경우에는 개발 환경에 교차 출처 허용 설정이 필요합니다.
 
 미디어를 Eureka에 등록하지 않으려면 `MEDIA_EUREKA_ENABLED`를 생략하거나 `false`로 설정합니다. 이 변수를 빈 값으로 설정하면 기동에 실패합니다. `MEDIA_EUREKA_ENABLED=true`로 실행하면 `media-service`를 등록합니다. `EUREKA_SERVER_URL`의 기본값은 `http://localhost:8761/eureka/`이며 팀 환경에서는 Gateway가 조회하는 Eureka 주소를 주입합니다. 필요하면 `eureka.instance.hostname`을 지정하거나 `eureka.instance.prefer-ip-address=true`와 `eureka.instance.ip-address`로 IP를 지정해 Gateway가 접근할 수 있는 주소를 등록합니다. 등록한 주소와 포트는 Eureka의 `MEDIA-SERVICE` 항목에서 확인합니다.
 
