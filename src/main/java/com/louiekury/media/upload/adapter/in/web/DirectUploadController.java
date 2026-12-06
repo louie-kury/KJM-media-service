@@ -45,7 +45,7 @@ public class DirectUploadController {
     }
 
     @Operation(summary = "미디어 직접 업로드 시작", security = @SecurityRequirement(name = "bearerAuth"))
-    @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<DirectUploadStartResponseVo>> start(
         @RequestBody DirectUploadStartRequestVo body,
         @RequestHeader("Idempotency-Key") String idempotencyKey,

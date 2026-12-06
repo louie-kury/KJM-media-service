@@ -9,6 +9,7 @@ import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaJpa
 import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.service.command.AbandonMediaService;
+import com.louiekury.media.upload.application.service.command.AttachPostMediaService;
 import com.louiekury.media.upload.application.service.query.GetPublishedMediaService;
 import java.time.Clock;
 import org.springframework.beans.factory.ObjectProvider;
@@ -35,6 +36,11 @@ public class PublishedMediaConfiguration {
     @Bean
     AbandonMediaService abandonMediaService(MediaAccessStorePort media) {
         return new AbandonMediaService(media);
+    }
+
+    @Bean
+    AttachPostMediaService attachPostMediaService(MediaAccessStorePort media) {
+        return new AttachPostMediaService(media);
     }
 
     @Bean

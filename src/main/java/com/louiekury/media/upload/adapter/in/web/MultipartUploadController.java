@@ -54,7 +54,7 @@ public class MultipartUploadController {
 
     @Operation(summary = "미디어 업로드", tags = UPLOAD_TAG, security = @SecurityRequirement(name = "bearerAuth"))
     @RequestBody(required = true, content = @Content(mediaType = FORM, schema = @Schema(implementation = Parts.class)))
-    @PostMapping(consumes = FORM, produces = MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<MediaDetailResponseVo>> upload(
         @Parameter(hidden = true) @RequestPart("file") MultipartFile file,
         @Parameter(hidden = true) @RequestPart("usage") Part usage,
