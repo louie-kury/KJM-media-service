@@ -94,6 +94,9 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
             'm'};
     private static final AtomicReference<UploadMediaRequestDto> FORWARDED = new AtomicReference<>();
     private static final AtomicReference<MediaAccessEntry> ENTRY = new AtomicReference<>();
+    private static final Map<UUID, UUID> ATTACHMENTS = new ConcurrentHashMap<>();
+    private static final AtomicInteger ATTACHMENT_ATTEMPTS = new AtomicInteger();
+    private static final AtomicBoolean MEDIA_ABANDONED = new AtomicBoolean();
     private static final AtomicReference<PostMediaAccess> ACCESS = new AtomicReference<>();
     private static final AtomicInteger OBJECT_READS = new AtomicInteger();
     private static final AtomicReference<Runnable> OBJECT_CLOSED = new AtomicReference<>();
@@ -113,7 +116,10 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
 
     @BeforeAll
     static void startMediaHttpServer() {
-        context = openMediaHttpServer("--spring.profiles.active=dev");
+        context = openMediaHttpServer(
+            "--spring.profiles.active=dev",
+            "--media.security.internal-token-secret=" + GatewayTestToken.TEST_SECRET
+        );
         uploadUri = serverUri(context).resolve("/api/media");
     }
 
@@ -135,8 +141,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                     "--spring.servlet.multipart.max-request-size=4KB",
                     "--media.s3.bucket=test-bucket",
                     "--media.s3.region=ap-northeast-2",
-                    "--media.direct-upload.enabled=true",
-                    "--media.security.internal-token-secret=" + GatewayTestToken.TEST_SECRET
+                    "--media.direct-upload.enabled=true"
                 )
         );
         arguments.addAll(List.of(overrides));
@@ -217,6 +222,9 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         FORWARDED.set(null);
         ACCESS.set(null);
         ENTRY.set(null);
+        ATTACHMENTS.clear();
+        ATTACHMENT_ATTEMPTS.set(0);
+        MEDIA_ABANDONED.set(false);
         OBJECT_READS.set(0);
         OBJECT_CLOSED.set(null);
         OBJECT_FAILURE.set(null);
@@ -475,33 +483,214 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     private static final class ReadStore implements MediaAccessStorePort {
         @Override
         public Optional<MediaAccessEntry> find(UUID id) {
-            return MEDIA_ID.equals(id) ? Optional.ofNullable(ENTRY.get()) : Optional.empty();
+            return MEDIA_ID.equals(id) && !MEDIA_ABANDONED.get() ? Optional.ofNullable(ENTRY.get()) : Optional.empty();
         }
 
         @Override
         public void attachPost(UUID mediaId, UUID uploaderId, UUID postId) {
-            throw new AssertionError("unexpected connection");
+            ATTACHMENT_ATTEMPTS.incrementAndGet();
+            find(mediaId)
+                .filter(
+                    media -> media.getUploaderId().equals(uploaderId)
+                        && media.getDetail().getUsage() == MediaUsage.POST_ATTACHMENT
+                )
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+            UUID existingPost = ATTACHMENTS.putIfAbsent(mediaId, postId);
+            if (existingPost != null && !existingPost.equals(postId)) {
+                throw new BusinessException(ErrorCode.MEDIA_IN_USE);
+            }
         }
 
         @Override
         public void abandon(UUID mediaId, UUID uploaderId) {
-            assertEquals(MEDIA_ID, mediaId);
-            assertEquals(ACCOUNT_ID, uploaderId);
+            var entry = ENTRY.get();
+            if (!MEDIA_ID.equals(mediaId) || entry == null || !entry.getUploaderId().equals(uploaderId)) {
+                throw new BusinessException(ErrorCode.NOT_FOUND);
+            }
+            if (entry.getTargetType() != null || ATTACHMENTS.containsKey(mediaId)) {
+                throw new BusinessException(ErrorCode.MEDIA_IN_USE);
+            }
+            MEDIA_ABANDONED.set(true);
         }
     }
 
     private static void publishEntry(boolean linked) {
+        publishEntry(linked, MediaUsage.POST_ATTACHMENT);
+    }
+
+    private static void publishEntry(boolean linked, MediaUsage usage) {
         var data = UploadMediaResultDto
-            .of(
-                MEDIA_ID,
-                "photo.png",
-                "image/png",
-                PNG.length,
-                MediaUsage.POST_ATTACHMENT,
-                Instant.parse("2026-12-01T00:00:00Z")
-            );
+            .of(MEDIA_ID, "photo.png", "image/png", PNG.length, usage, Instant.parse("2026-12-01T00:00:00Z"));
         ENTRY
             .set(new MediaAccessEntry(data, ACCOUNT_ID, "post-image", linked ? "POST" : null, linked ? POST_ID : null));
+    }
+
+    @Test
+    @DisplayName("게시글 첨부의 최초 요청과 동일 요청 재시도는 본문 없는 204를 반환한다")
+    void attachesPostMediaAndRetriesTheSameRequest() throws Exception {
+        publishEntry(false);
+        String body = attachmentBody(MEDIA_ID, ACCOUNT_ID);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var response = send(
+                attachmentRequest(serverUri(context), POST_ID, body)
+                    .header("X-Internal-Token", boardServiceToken("board-service", "post-attachments:link"))
+            );
+            assertEquals(204, response.statusCode(), response.body());
+            assertTrue(response.body().isEmpty());
+        }
+        assertEquals(Map.of(MEDIA_ID, POST_ID), ATTACHMENTS);
+    }
+
+    @Test
+    @DisplayName("게시판 서비스 인증과 첨부 연결 권한을 모두 확인한 뒤에만 저장을 시도한다")
+    void rejectsUnauthenticatedAndUnauthorizedAttachmentRequests() throws Exception {
+        publishEntry(false);
+        URI server = serverUri(context);
+        String body = attachmentBody(MEDIA_ID, ACCOUNT_ID);
+        String scope = "post-attachments:link";
+        String claims = boardServiceClaims("board-service", scope);
+        String valid = GatewayTestToken.sign(claims, "HS256");
+        String anotherAudience = GatewayTestToken.sign(claims.replace("media-service", "member-service"), "HS256");
+        String longLivedToken = GatewayTestToken.sign(boardServiceClaims("board-service", scope, 61), "HS256");
+        for (var request : List
+            .of(
+                attachmentRequest(server, POST_ID, body).header("X-Account-Id", ACCOUNT_ID.toString()),
+                attachmentRequest(server, POST_ID, body).header("X-Internal-Token", GatewayTestToken.forged(claims)),
+                attachmentRequest(server, POST_ID, body).header("X-Internal-Token", anotherAudience),
+                attachmentRequest(server, POST_ID, body).header("X-Internal-Token", longLivedToken),
+                attachmentRequest(server, POST_ID, body)
+                    .header("X-Internal-Token", valid)
+                    .header("X-Internal-Token", valid)
+            )) {
+            var response = send(request);
+            assertEquals(401, response.statusCode(), response.body());
+        }
+        String accountClaim = claims.replace("\"scope\":", "\"accountId\":\"" + ACCOUNT_ID + "\",\"scope\":");
+        String arrayScopeClaim = claims.replace("\"" + scope + "\"", "[\"" + scope + "\"]");
+        for (String token : List
+            .of(
+                boardServiceToken("auth-service", scope),
+                boardServiceToken("board-service", "profiles:create"),
+                GatewayTestToken.sign(accountClaim, "HS256"),
+                GatewayTestToken.sign(arrayScopeClaim, "HS256"),
+                GatewayTestToken.valid(ACCOUNT_ID.toString(), Instant.now())
+            )) {
+            var response = send(attachmentRequest(server, POST_ID, body).header("X-Internal-Token", token));
+            assertEquals(403, response.statusCode(), response.body());
+        }
+        assertEquals(0, ATTACHMENT_ATTEMPTS.get());
+        assertTrue(ATTACHMENTS.isEmpty());
+    }
+
+    @Test
+    @DisplayName("인증 설정이 없으면 첨부 저장을 시도하지 않고 503을 반환한다")
+    void rejectsAttachmentWhenServiceAuthenticationIsNotConfigured() throws Exception {
+        publishEntry(false);
+        try (var server = openMediaHttpServer("--media.security.internal-token-secret=")) {
+            var response = send(
+                attachmentRequest(serverUri(server), POST_ID, attachmentBody(MEDIA_ID, ACCOUNT_ID))
+                    .header("X-Internal-Token", boardServiceToken("board-service", "post-attachments:link"))
+            );
+            assertEquals(503, response.statusCode(), response.body());
+            assertEquals(0, ATTACHMENT_ATTEMPTS.get());
+            assertTrue(ATTACHMENTS.isEmpty());
+        }
+    }
+
+    @Test
+    @DisplayName("첨부에 필요한 식별자 또는 JSON이 잘못되면 저장을 시도하지 않는다")
+    void rejectsMalformedPostAttachmentRequests() throws Exception {
+        publishEntry(false);
+        URI server = serverUri(context);
+        String token = boardServiceToken("board-service", "post-attachments:link");
+        for (String body : List.of("{", "{}", "{\"mediaId\":\"invalid\",\"uploaderId\":\"" + ACCOUNT_ID + "\"}")) {
+            var response = send(attachmentRequest(server, POST_ID, body).header("X-Internal-Token", token));
+            assertEquals(400, response.statusCode(), response.body());
+        }
+        var invalidPost = attachmentRequest(server, POST_ID, attachmentBody(MEDIA_ID, ACCOUNT_ID))
+            .uri(server.resolve("/api/internal/posts/invalid/attachments"))
+            .header("X-Internal-Token", token);
+        var response = send(invalidPost);
+        assertEquals(400, response.statusCode(), response.body());
+        assertEquals(0, ATTACHMENT_ATTEMPTS.get());
+        assertTrue(ATTACHMENTS.isEmpty());
+    }
+
+    @Test
+    @DisplayName("첨부 불가 파일은 404이며 다른 게시글에 이미 연결됐으면 409를 반환한다")
+    void rejectsUnavailableMediaAndPreservesAnExistingPostAttachment() throws Exception {
+        URI server = serverUri(context);
+        String token = boardServiceToken("board-service", "post-attachments:link");
+        String body = attachmentBody(MEDIA_ID, ACCOUNT_ID);
+        var missing = send(attachmentRequest(server, POST_ID, body).header("X-Internal-Token", token));
+        assertEquals(404, missing.statusCode(), missing.body());
+        publishEntry(false, MediaUsage.PET_PROFILE);
+        var wrongUsage = send(attachmentRequest(server, POST_ID, body).header("X-Internal-Token", token));
+        assertEquals(404, wrongUsage.statusCode(), wrongUsage.body());
+        publishEntry(false);
+        var wrongOwner = send(
+            attachmentRequest(server, POST_ID, attachmentBody(MEDIA_ID, UUID.randomUUID()))
+                .header("X-Internal-Token", token)
+        );
+        assertEquals(404, wrongOwner.statusCode(), wrongOwner.body());
+        assertTrue(ATTACHMENTS.isEmpty());
+
+        var attached = send(attachmentRequest(server, POST_ID, body).header("X-Internal-Token", token));
+        assertEquals(204, attached.statusCode(), attached.body());
+        var conflict = send(attachmentRequest(server, UUID.randomUUID(), body).header("X-Internal-Token", token));
+        assertEquals(409, conflict.statusCode(), conflict.body());
+        assertTrue(conflict.body().contains("MEDIA_IN_USE"), conflict.body());
+        assertEquals(Map.of(MEDIA_ID, POST_ID), ATTACHMENTS);
+    }
+
+    private static String attachmentBody(UUID mediaId, UUID uploaderId) {
+        return "{\"mediaId\":\"%s\",\"uploaderId\":\"%s\"}".formatted(mediaId, uploaderId);
+    }
+
+    @Test
+    @DisplayName("소유자가 포기한 미디어의 게시글 첨부는 404이며 연결을 생성하지 않는다")
+    void rejectsPostAttachmentAfterAbandonment() throws Exception {
+        publishEntry(false);
+        URI mediaDetail = URI.create(uploadUri + "/" + MEDIA_ID);
+        var abandoned = send(authenticated(HttpRequest.newBuilder(mediaDetail).DELETE()));
+        assertEquals(204, abandoned.statusCode(), abandoned.body());
+
+        var request = attachmentRequest(serverUri(context), POST_ID, attachmentBody(MEDIA_ID, ACCOUNT_ID))
+            .header("X-Internal-Token", boardServiceToken("board-service", "post-attachments:link"));
+        var rejected = send(request);
+        assertEquals(404, rejected.statusCode(), rejected.body());
+        assertEquals("NOT_FOUND", JsonMapper.builder().build().readTree(rejected.body()).path("code").asString());
+        assertTrue(ATTACHMENTS.isEmpty());
+    }
+
+    private static HttpRequest.Builder attachmentRequest(URI server, UUID postId, String body) {
+        return HttpRequest
+            .newBuilder(server.resolve("/api/internal/posts/" + postId + "/attachments"))
+            .timeout(Duration.ofSeconds(8))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body));
+    }
+
+    private static String boardServiceToken(String caller, String scope) {
+        return GatewayTestToken.sign(boardServiceClaims(caller, scope), "HS256");
+    }
+
+    private static String boardServiceClaims(String caller, String scope) {
+        return boardServiceClaims(caller, scope, 60);
+    }
+
+    private static String boardServiceClaims(String caller, String scope, int lifetimeSeconds) {
+        Instant now = Instant.now();
+        return """
+            {"iss":"gateway","aud":["media-service"],"sub":"%s","scope":"%s","iat":%d,"exp":%d,"jti":"%s"}
+            """
+            .formatted(
+                caller,
+                scope,
+                now.getEpochSecond(),
+                now.plusSeconds(lifetimeSeconds).getEpochSecond(),
+                UUID.randomUUID()
+            );
     }
 
     @Test

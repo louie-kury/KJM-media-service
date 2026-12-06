@@ -369,6 +369,8 @@ class UploadJobMySqlIntegrationTest {
                 assertThrows(BusinessException.class, () -> store.abandon(linked, owner)).getErrorCode()
             );
 
+            verifyConcurrentPostAttachments(store, db, owner, post);
+
             UUID racing = createPostMedia(db, owner);
             var start = new CyclicBarrier(2);
             var pool = Executors.newFixedThreadPool(2);
@@ -388,6 +390,42 @@ class UploadJobMySqlIntegrationTest {
             } finally {
                 pool.shutdownNow();
             }
+        }
+    }
+
+    private static void verifyConcurrentPostAttachments(
+        MediaAccessStorePort store,
+        Connection db,
+        UUID owner,
+        UUID post
+    ) throws Exception {
+        var pool = Executors.newFixedThreadPool(2);
+        try (var attachments = db.prepareStatement("""
+            SELECT a.target_uuid FROM media_attachment a JOIN media m ON m.id = a.media_id WHERE m.uuid = ?
+            """)) {
+            for (UUID otherPost : List.of(post, UUID.randomUUID())) {
+                UUID mediaId = createPostMedia(db, owner);
+                var start = new CyclicBarrier(2);
+                var first = pool.submit(() -> mutationResult(start, () -> store.attachPost(mediaId, owner, post)));
+                var second = pool
+                    .submit(() -> mutationResult(start, () -> store.attachPost(mediaId, owner, otherPost)));
+                String firstResult = first.get(10, TimeUnit.SECONDS);
+                String secondResult = second.get(10, TimeUnit.SECONDS);
+                List<String> expected = post.equals(otherPost)
+                    ? List.of("success", "success")
+                    : List.of("MEDIA_IN_USE", "success");
+                assertEquals(expected, List.of(firstResult, secondResult).stream().sorted().toList());
+
+                attachments.setString(1, mediaId.toString());
+                try (var rows = attachments.executeQuery()) {
+                    assertTrue(rows.next());
+                    UUID expectedPost = "success".equals(firstResult) ? post : otherPost;
+                    assertEquals(expectedPost.toString(), rows.getString(1));
+                    assertFalse(rows.next());
+                }
+            }
+        } finally {
+            pool.shutdownNow();
         }
     }
 

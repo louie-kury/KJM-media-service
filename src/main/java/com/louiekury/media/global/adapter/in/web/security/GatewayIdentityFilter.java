@@ -50,7 +50,7 @@ public class GatewayIdentityFilter extends OncePerRequestFilter {
         chain.doFilter(request, response);
     }
 
-    private static String singleHeader(HttpServletRequest request, String name) {
+    static String singleHeader(HttpServletRequest request, String name) {
         Enumeration<String> values = request.getHeaders(name);
         if (values == null || !values.hasMoreElements()) {
             return null;
