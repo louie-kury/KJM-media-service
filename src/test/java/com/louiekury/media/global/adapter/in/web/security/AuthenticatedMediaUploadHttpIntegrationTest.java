@@ -919,6 +919,23 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     }
 
     @Test
+    @DisplayName("multipart 업로드 경로에 JSON을 보내면 400이며 저장을 요청하지 않는다")
+    void rejectsJsonAtMultipartUploadPath() throws Exception {
+        var request = HttpRequest
+            .newBuilder(uploadUri)
+            .timeout(Duration.ofSeconds(8))
+            .header("Content-Type", "application/json")
+            .header("Idempotency-Key", "json-at-multipart-path")
+            .POST(HttpRequest.BodyPublishers.ofString("{\"usage\":\"PET_PROFILE\",\"file\":\"example.png\"}"));
+
+        var response = send(authenticated(request));
+        assertEquals(400, response.statusCode(), response.body());
+        var error = JsonMapper.builder().build().readTree(response.body());
+        assertEquals("INVALID_UPLOAD_INPUT", error.path("code").asString());
+        assertNull(FORWARDED.get());
+    }
+
+    @Test
     @DisplayName("인증된 직접 업로드를 시작하면 PUT 정보를 반환하고 같은 요청은 같은 업로드 ID를 반환한다")
     void startsDirectUploadAndKeepsIdOnRetry() throws Exception {
         String idempotencyKey = "direct-start-retry";
@@ -938,6 +955,43 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
 
         var conflicting = send(authenticated(directUploadRequest(idempotencyKey, PNG.length + 1)));
         assertEquals(409, conflicting.statusCode(), conflicting.body());
+    }
+
+    @Test
+    @DisplayName("직접 업로드 시작에 text/plain으로 JSON을 보내면 415이며 세션을 만들지 않는다")
+    void rejectsPlainTextAtDirectUploadStart() throws Exception {
+        String idempotencyKey = "direct-plain-text";
+        var request = directUploadRequest(idempotencyKey, PNG.length).setHeader("Content-Type", "text/plain");
+
+        var response = send(authenticated(request));
+        assertEquals(415, response.statusCode(), response.body());
+        var error = JsonMapper.builder().build().readTree(response.body());
+        assertEquals("UNSUPPORTED_MEDIA_TYPE", error.path("code").asString());
+        assertTrue(DIRECT_SESSIONS.findByRequest(ACCOUNT_ID, idempotencyKey).isEmpty());
+        assertNull(CANDIDATE_KEY.get());
+    }
+
+    @Test
+    @DisplayName("직접 업로드 시작은 vendor JSON을 처리하고 표준 JSON으로 재요청하면 같은 세션을 반환한다")
+    void acceptsVendorJsonAtDirectUploadStart() throws Exception {
+        String idempotencyKey = "direct-vendor-json";
+        var vendorRequest = directUploadRequest(idempotencyKey, PNG.length)
+            .setHeader("Content-Type", "application/vnd.louiekury.media+json");
+
+        var first = send(authenticated(vendorRequest));
+        assertEquals(201, first.statusCode(), first.body());
+        var json = JsonMapper.builder().build();
+        var started = json.readTree(first.body()).path("data");
+        String uploadId = started.path("uploadId").asString();
+        assertEquals(
+            UUID.fromString(uploadId),
+            DIRECT_SESSIONS.findByRequest(ACCOUNT_ID, idempotencyKey).orElseThrow().getId()
+        );
+        assertEquals("PUT", started.path("method").asString());
+
+        var retry = send(authenticated(directUploadRequest(idempotencyKey, PNG.length)));
+        assertEquals(200, retry.statusCode(), retry.body());
+        assertEquals(uploadId, json.readTree(retry.body()).at("/data/uploadId").asString());
     }
 
     @Test
