@@ -1,0 +1,11 @@
+services:
+  media-service:
+    image: ${DEPLOY_IMAGE:?Set DEPLOY_IMAGE}
+    container_name: media-service
+    env_file:
+      - ${RUNTIME_ENV_FILE:?Set RUNTIME_ENV_FILE}
+    networks: [app]
+networks:
+  app:
+    name: ${DOCKER_NETWORK:-louiekury-network}
+    external: true

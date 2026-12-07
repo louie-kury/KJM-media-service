@@ -1,1 +1,4 @@
 *.java text eol=lf
+
+deploy/** text eol=lf
+.github/workflows/*.yml text eol=lf
