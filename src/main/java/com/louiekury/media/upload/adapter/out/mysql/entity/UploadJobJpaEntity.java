@@ -1,7 +1,6 @@
 package com.louiekury.media.upload.adapter.out.mysql.entity;
 
 import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.PostLoad;
 import jakarta.persistence.PostPersist;
@@ -14,7 +13,6 @@ import lombok.NoArgsConstructor;
 import org.springframework.data.domain.Persistable;
 
 @Getter
-@Entity
 @Table(name = "upload_job")
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class UploadJobJpaEntity implements Persistable<byte[]> {

@@ -2,12 +2,9 @@ package com.louiekury.media;
 
 import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
-import com.louiekury.media.storage.application.getmediaobjectmetadata.GetMediaObjectMetadataUseCase;
 import com.louiekury.media.storage.application.port.out.CreateMediaObjectPort;
 import com.louiekury.media.storage.application.port.out.GetMediaObjectPort;
-import com.louiekury.media.upload.application.port.in.command.RecoverUploadJobUseCase;
-import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
-import com.louiekury.media.upload.application.service.command.CreatePreparedUploadService;
+import com.louiekury.media.upload.application.port.in.command.UploadMediaUseCase;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.DisplayName;
@@ -17,6 +14,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,14 +34,17 @@ class MediaApplicationContextIntegrationTest {
                 "--spring.jpa.properties.hibernate.boot.allow_jdbc_metadata_access=false",
                 "--spring.jpa.hibernate.ddl-auto=none",
                 "--media.s3.bucket=test-bucket",
-                "--media.s3.region=ap-northeast-2"
+                "--media.s3.region=ap-northeast-2",
+                "--media.upload-recovery.enabled=true",
+                "--media.s3.prefix=" + "p".repeat(960)
             )) {
-            assertNotNull(context.getBean(CreatePreparedUploadService.class));
+            assertNotNull(context.getBean(UploadMediaUseCase.class));
+            assertFalse(context.containsBean("uploadJobJpaRepository"));
+            assertFalse(context.containsBean("uploadRecoveryCheckpointRepository"));
+            assertFalse(context.containsBean("uploadRecoveryScheduler"));
             assertNotNull(context.getBean(CreateMediaStorageService.class));
             assertNotNull(context.getBean(CreateMediaValidationService.class));
-            assertNotNull(context.getBean(GetUploadJobPort.class));
-            assertNotNull(context.getBean(RecoverUploadJobUseCase.class));
-            assertNotNull(context.getBean(GetMediaObjectMetadataUseCase.class));
+            assertFalse(context.containsBean("mediaObjectMetadataService"));
             S3MediaObjectStorageAdapter storage = context.getBean(S3MediaObjectStorageAdapter.class);
             assertSame(storage, context.getBean(GetMediaObjectPort.class));
             assertSame(storage, context.getBean(CreateMediaObjectPort.class));

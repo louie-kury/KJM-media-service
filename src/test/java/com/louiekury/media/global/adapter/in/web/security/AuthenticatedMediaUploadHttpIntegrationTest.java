@@ -9,30 +9,20 @@ import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
-import com.louiekury.media.storage.application.model.ObservedObject;
+import com.louiekury.media.storage.application.port.in.dto.CreateMediaStorageResultDto;
 import com.louiekury.media.storage.application.port.out.CreateMediaObjectPort;
 import com.louiekury.media.storage.application.port.out.GetMediaObjectPort;
 import com.louiekury.media.upload.application.model.DirectUploadSession;
 import com.louiekury.media.upload.application.model.MediaAccessEntry;
 import com.louiekury.media.upload.application.model.PostMediaAccess;
-import com.louiekury.media.upload.application.port.in.command.CompleteUploadJobUseCase;
-import com.louiekury.media.upload.application.port.in.command.CreateUploadJobUseCase;
-import com.louiekury.media.upload.application.port.in.command.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.application.port.in.command.UploadMediaUseCase;
-import com.louiekury.media.upload.application.port.in.dto.GetPreparedUploadJobsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
-import com.louiekury.media.upload.application.port.out.CompleteUploadJobPort;
 import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
 import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
-import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.port.out.PresignDirectUploadPort;
 import com.louiekury.media.upload.application.port.out.PublishDirectMediaPort;
-import com.louiekury.media.upload.application.service.command.CompleteUploadJobService;
-import com.louiekury.media.upload.application.service.command.CreateUploadJobService;
-import com.louiekury.media.upload.application.service.command.RecoverUploadJobService;
-import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import java.io.ByteArrayInputStream;
@@ -48,7 +38,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -75,6 +64,7 @@ import org.springframework.beans.factory.support.RootBeanDefinition;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.dao.DataIntegrityViolationException;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -104,11 +94,11 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     private static final AtomicReference<UUID> POST_VIEWER = new AtomicReference<>();
     private static final AtomicReference<InputStream> STREAM = new AtomicReference<>();
     private static final DirectSessionStore DIRECT_SESSIONS = new DirectSessionStore();
-    private static final Map<UUID, UploadJob> DIRECT_JOBS = new ConcurrentHashMap<>();
+    private static final Map<UUID, UploadMediaResultDto> DIRECT_RESULTS = new ConcurrentHashMap<>();
     private static final Map<String, byte[]> DIRECT_OBJECTS = new ConcurrentHashMap<>();
     private static final AtomicReference<String> CANDIDATE_KEY = new AtomicReference<>();
     private static final AtomicInteger FINAL_WRITES = new AtomicInteger();
-    private static final AtomicBoolean FAIL_JOB_COMPLETION = new AtomicBoolean();
+    private static final AtomicBoolean FAIL_PUBLICATION = new AtomicBoolean();
     private static final UUID POST_ID = UUID.fromString("00000000-0000-4000-8000-000000000035");
     private static final HttpClient CLIENT = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
     private static ConfigurableApplicationContext context;
@@ -231,11 +221,11 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         POST_VIEWER.set(null);
         STREAM.set(null);
         DIRECT_SESSIONS.clear();
-        DIRECT_JOBS.clear();
+        DIRECT_RESULTS.clear();
         DIRECT_OBJECTS.clear();
         CANDIDATE_KEY.set(null);
         FINAL_WRITES.set(0);
-        FAIL_JOB_COMPLETION.set(false);
+        FAIL_PUBLICATION.set(false);
     }
 
     private static <T> void primary(BeanDefinitionRegistry registry, Class<T> type, Supplier<T> instance) {
@@ -250,53 +240,6 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
             CANDIDATE_KEY.set(key);
             return "https://test-storage.invalid/direct-upload";
         });
-        primary(
-            registry,
-            CreateUploadJobUseCase.class,
-            () -> new CreateUploadJobService(job -> assertNull(DIRECT_JOBS.putIfAbsent(job.getJobId(), job)))
-        );
-        GetUploadJobPort jobs = new GetUploadJobPort() {
-            @Override
-            public Optional<UploadJob> getUploadJob(UUID jobId) {
-                return Optional.ofNullable(DIRECT_JOBS.get(jobId));
-            }
-
-            @Override
-            public List<UploadJob> getPreparedUploadJobs(GetPreparedUploadJobsRequestDto query) {
-                throw new AssertionError("HTTP fixture did not request the recovery batch");
-            }
-        };
-        primary(registry, GetUploadJobPort.class, () -> jobs);
-        CompleteUploadJobPort complete = (job, completedAt) -> {
-            if (FAIL_JOB_COMPLETION.getAndSet(false)) {
-                throw new BusinessException(ErrorCode.UPLOAD_JOB_WRITE_FAILED);
-            }
-            UploadJob completed = new UploadJob(
-                job.getJobId(),
-                job.getObjectKey(),
-                job.getUploaderId(),
-                job.getUsage(),
-                job.getCreatedAt(),
-                completedAt,
-                job.getFileName(),
-                job.getContentType(),
-                job.getFileSizeBytes(),
-                job.getChecksumSha256(),
-                UploadJob.COMPLETED,
-                job.getIdempotencyKey(),
-                false
-            );
-            return DIRECT_JOBS.replace(job.getJobId(), job, completed);
-        };
-        var jobCompletion = new CompleteUploadJobService(complete, jobs, Clock.systemUTC());
-        primary(registry, CompleteUploadJobUseCase.class, () -> jobCompletion);
-        primary(registry, RecoverUploadJobUseCase.class, () -> new RecoverUploadJobService(jobs, key -> {
-            byte[] bytes = DIRECT_OBJECTS.get(key);
-            if (bytes == null) {
-                return Optional.empty();
-            }
-            return Optional.of(ObservedObject.of(key, bytes.length, "image/png", sha256(bytes), "FULL_OBJECT"));
-        }, jobCompletion, Clock.systemUTC()));
         CreateMediaObjectPort store = (key, file, type, size, checksum) -> {
             try {
                 byte[] contents = Files.readAllBytes(file);
@@ -315,19 +258,37 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
             var validation = new CreateMediaValidationService(new MediaContentSignatureAdapter());
             return new CreateMediaStorageService(validation, store, files, files, files);
         });
-        primary(registry, PublishDirectMediaPort.class, () -> jobId -> {
-            UploadJob job = DIRECT_JOBS.get(jobId);
-            assertNotNull(job);
-            assertTrue(job.isCompleted());
-            return UploadMediaResultDto
-                .of(
-                    MEDIA_ID,
-                    job.getFileName(),
-                    job.getContentType(),
-                    job.getFileSizeBytes(),
-                    job.getUsage(),
-                    Instant.parse("2026-12-01T00:00:00Z")
-                );
+        primary(registry, PublishDirectMediaPort.class, () -> new PublishDirectMediaPort() {
+            @Override
+            public Optional<UploadMediaResultDto> findDirectUpload(UUID uploadId) {
+                return Optional.ofNullable(DIRECT_RESULTS.get(uploadId));
+            }
+
+            @Override
+            public Optional<UploadMediaResultDto> completeDirectUpload(
+                DirectUploadSession session,
+                UUID token,
+                CreateMediaStorageResultDto stored,
+                Instant completedAt
+            ) {
+                if (FAIL_PUBLICATION.getAndSet(false)) {
+                    throw new DataIntegrityViolationException("isolated publication failure");
+                }
+                if (!DIRECT_SESSIONS.finish(session.getId(), token, completedAt)) {
+                    return Optional.empty();
+                }
+                var result = UploadMediaResultDto
+                    .of(
+                        MEDIA_ID,
+                        session.getFileName(),
+                        session.getContentType(),
+                        session.getSizeBytes(),
+                        MediaUsage.POST_ATTACHMENT,
+                        Instant.parse("2026-12-01T00:00:00Z")
+                    );
+                DIRECT_RESULTS.put(session.getId(), result);
+                return Optional.of(result);
+            }
         });
     }
 
@@ -383,21 +344,6 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         }
 
         @Override
-        public synchronized boolean claimRecovery(
-            UUID id,
-            UUID token,
-            Instant now,
-            Instant until,
-            Instant minimumExpiry
-        ) {
-            var value = sessions.get(id);
-            if (value == null || !value.getExpiresAt().isAfter(minimumExpiry) || value.getExpiresAt().isAfter(now)) {
-                return false;
-            }
-            return claim(id, token, now, until);
-        }
-
-        @Override
         public synchronized boolean refresh(UUID id, UUID token, Instant now, Instant until) {
             var value = sessions.get(id);
             if (value == null || !token.equals(value.getLeaseToken()) || !value.getLeaseUntil().isAfter(now)) {
@@ -415,8 +361,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
             }
         }
 
-        @Override
-        public synchronized boolean finish(UUID id, UUID token, Instant completedAt) {
+        synchronized boolean finish(UUID id, UUID token, Instant completedAt) {
             var value = sessions.get(id);
             if (value == null || !token.equals(value.getLeaseToken())) {
                 return false;
@@ -1044,25 +989,24 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     }
 
     @Test
-    @DisplayName("최종 저장 후 기록 실패로 세션이 만료되어도 같은 요청은 다시 저장하지 않고 완료한다")
-    void recoversFinalObjectAfterSessionExpiresWithoutAnotherPut() throws Exception {
-        UUID uploadId = startDirectUpload("direct-complete-expired-recovery");
+    @DisplayName("최종 파일 저장 후 DB 등록이 실패하고 세션이 만료되면 복구하지 않고 410을 반환한다")
+    void rejectsExpiredSessionAfterUncommittedPublication() throws Exception {
+        UUID uploadId = startDirectUpload("direct-uncommitted");
         String candidate = CANDIDATE_KEY.get();
         DIRECT_OBJECTS.put(candidate, PNG);
-        FAIL_JOB_COMPLETION.set(true);
+        FAIL_PUBLICATION.set(true);
 
         var interrupted = send(authenticated(completeDirectUploadRequest(uploadId)));
-        assertTrue(interrupted.statusCode() >= 500, interrupted.body());
+        assertEquals(503, interrupted.statusCode(), interrupted.body());
         assertEquals(1, FINAL_WRITES.get());
-        assertEquals(UploadJob.PREPARED, DIRECT_JOBS.get(uploadId).getStatus());
+        assertNull(DIRECT_RESULTS.get(uploadId));
         DIRECT_SESSIONS.expireWithStaleLease(uploadId);
         DIRECT_OBJECTS.remove(candidate);
-        int readsBeforeRecovery = OBJECT_READS.get();
+        int readsBeforeRetry = OBJECT_READS.get();
 
-        var recovered = send(authenticated(completeDirectUploadRequest(uploadId)));
-        assertEquals(200, recovered.statusCode(), recovered.body());
-        assertMediaDetail(recovered.body(), "photo.png", "POST_ATTACHMENT");
-        assertEquals(readsBeforeRecovery, OBJECT_READS.get());
+        var expired = send(authenticated(completeDirectUploadRequest(uploadId)));
+        assertEquals(410, expired.statusCode(), expired.body());
+        assertEquals(readsBeforeRetry, OBJECT_READS.get());
         assertEquals(1, FINAL_WRITES.get());
     }
 

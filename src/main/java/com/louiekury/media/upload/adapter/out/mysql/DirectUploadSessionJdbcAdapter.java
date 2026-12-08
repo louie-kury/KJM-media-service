@@ -96,32 +96,11 @@ public class DirectUploadSessionJdbcAdapter implements DirectUploadSessionPort {
     }
 
     @Override
-    public boolean claimRecovery(UUID uploadId, UUID token, Instant now, Instant until, Instant minimumExpiry) {
-        return ownedUpdate("""
-            UPDATE direct_upload_session SET lease_token = UUID_TO_BIN(:token), lease_until = :until
-            WHERE upload_uuid = UUID_TO_BIN(:id) AND completed_at IS NULL AND rejection IS NULL
-                AND expires_at <= :now AND expires_at > :minimumExpiry AND (lease_until IS NULL OR lease_until <= :now)
-            """, uploadId, token)
-            .param("now", utc(now))
-            .param("until", utc(until))
-            .param("minimumExpiry", utc(minimumExpiry))
-            .update() == 1;
-    }
-
-    @Override
     public void release(UUID uploadId, UUID token) {
         ownedUpdate("""
             UPDATE direct_upload_session SET lease_token = NULL, lease_until = NULL
             WHERE upload_uuid = UUID_TO_BIN(:id) AND lease_token = UUID_TO_BIN(:token)
             """, uploadId, token).update();
-    }
-
-    @Override
-    public boolean finish(UUID uploadId, UUID token, Instant completedAt) {
-        return ownedUpdate("""
-            UPDATE direct_upload_session SET completed_at = :completed, lease_token = NULL, lease_until = NULL
-            WHERE upload_uuid = UUID_TO_BIN(:id) AND lease_token = UUID_TO_BIN(:token) AND lease_until > :completed
-            """, uploadId, token).param("completed", utc(completedAt)).update() == 1;
     }
 
     @Override

@@ -106,7 +106,7 @@ dependencies {
     implementation 'software.amazon.awssdk:ssooidc:2.59.6'
 }
 
-def mysqlTests = ['**/UploadJobMySqlIntegrationTest.class']
+def mysqlTests = ['**/UploadJobMySqlIntegrationTest.class', '**/MediaV1MySqlIntegrationTest.class']
 def s3MockTests = ['**/S3MediaObjectReadIntegrationTest.class', '**/S3MockStorageIntegrationTest.class']
 
 tasks.named('test') {

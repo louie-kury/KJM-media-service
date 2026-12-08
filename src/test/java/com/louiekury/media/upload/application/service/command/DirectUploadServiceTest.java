@@ -5,12 +5,8 @@ import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
 import com.louiekury.media.upload.application.model.DirectUploadSession;
-import com.louiekury.media.upload.application.port.in.command.CompleteUploadJobUseCase;
-import com.louiekury.media.upload.application.port.in.command.CreateUploadJobUseCase;
-import com.louiekury.media.upload.application.port.in.command.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
 import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
-import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.application.port.out.PublishDirectMediaPort;
 import java.io.InputStream;
 import java.lang.reflect.Proxy;
@@ -153,10 +149,6 @@ class DirectUploadServiceTest {
                 return InputStream.nullInputStream();
             },
                 unused(CreateMediaStorageUseCase.class),
-                unused(GetUploadJobPort.class),
-                unused(CreateUploadJobUseCase.class),
-                unused(CompleteUploadJobUseCase.class),
-                unused(RecoverUploadJobUseCase.class),
                 unused(PublishDirectMediaPort.class),
                 clock,
                 "dev/media/",
@@ -206,11 +198,6 @@ class DirectUploadServiceTest {
         }
 
         @Override
-        public boolean claimRecovery(UUID uploadId, UUID token, Instant now, Instant until, Instant minimumExpiry) {
-            throw new AssertionError("start should not acquire a recovery lease");
-        }
-
-        @Override
         public boolean refresh(UUID uploadId, UUID token, Instant now, Instant until) {
             throw new AssertionError("start should not refresh a completion lease");
         }
@@ -218,11 +205,6 @@ class DirectUploadServiceTest {
         @Override
         public void release(UUID uploadId, UUID token) {
             throw new AssertionError("start should not release a completion lease");
-        }
-
-        @Override
-        public boolean finish(UUID uploadId, UUID token, Instant completedAt) {
-            throw new AssertionError("start should not finish a session");
         }
 
         @Override

@@ -11,6 +11,7 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import software.amazon.awssdk.core.exception.SdkClientException;
@@ -29,6 +30,8 @@ public class S3MediaObjectStorageAdapter
         GetMediaObjectPort,
         GetMediaObjectMetadataPort,
         AutoCloseable {
+    private static final String PUBLICATION_REQUEST_SHA256 = "media-request-sha256";
+
     private final S3Client client;
     private final String bucket;
 
@@ -60,7 +63,8 @@ public class S3MediaObjectStorageAdapter
                         response.contentLength(),
                         response.contentType(),
                         response.checksumSHA256(),
-                        response.checksumTypeAsString()
+                        response.checksumTypeAsString(),
+                        response.metadata().get(PUBLICATION_REQUEST_SHA256)
                     )
                 );
         } catch (S3Exception error) {
@@ -88,7 +92,8 @@ public class S3MediaObjectStorageAdapter
                             response.contentLength(),
                             response.contentType(),
                             response.checksumSHA256(),
-                            response.checksumTypeAsString()
+                            response.checksumTypeAsString(),
+                            response.metadata().get(PUBLICATION_REQUEST_SHA256)
                         )
                     );
             } finally {
@@ -110,7 +115,8 @@ public class S3MediaObjectStorageAdapter
         Long sizeBytes,
         String contentType,
         String checksum,
-        String checksumType
+        String checksumType,
+        String publicationRequestSha256
     ) {
         if (sizeBytes == null || sizeBytes < 0) {
             throw new StorageException(
@@ -120,7 +126,14 @@ public class S3MediaObjectStorageAdapter
             );
         }
         return ObservedObject
-            .of(key, sizeBytes, contentType, "FULL_OBJECT".equals(checksumType) ? checksum : null, checksumType);
+            .of(
+                key,
+                sizeBytes,
+                contentType,
+                "FULL_OBJECT".equals(checksumType) ? checksum : null,
+                checksumType,
+                publicationRequestSha256
+            );
     }
 
     @Override
@@ -178,17 +191,31 @@ public class S3MediaObjectStorageAdapter
 
     @Override
     public void createMediaObject(String key, Path file, MediaType type, long sizeBytes, String checksumSha256) {
-        PutObjectRequest request = PutObjectRequest
+        createMediaObject(key, file, type, sizeBytes, checksumSha256, null);
+    }
+
+    @Override
+    public void createMediaObject(
+        String key,
+        Path file,
+        MediaType type,
+        long sizeBytes,
+        String checksumSha256,
+        String publicationRequestSha256
+    ) {
+        var request = PutObjectRequest
             .builder()
             .bucket(bucket)
             .key(key)
             .ifNoneMatch("*")
             .contentType(type.getMimeType())
             .contentLength(sizeBytes)
-            .checksumSHA256(checksumSha256)
-            .build();
+            .checksumSHA256(checksumSha256);
+        if (publicationRequestSha256 != null) {
+            request.metadata(Map.of(PUBLICATION_REQUEST_SHA256, publicationRequestSha256));
+        }
         try {
-            client.putObject(request, RequestBody.fromFile(file));
+            client.putObject(request.build(), RequestBody.fromFile(file));
         } catch (S3Exception error) {
             int status = error.statusCode();
             String code = error.awsErrorDetails() == null ? null : error.awsErrorDetails().errorCode();

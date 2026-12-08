@@ -4,11 +4,7 @@ import com.louiekury.media.storage.application.createmediastorage.CreateMediaSto
 import com.louiekury.media.storage.application.port.in.query.GetMediaObjectUseCase;
 import com.louiekury.media.upload.adapter.out.client.S3DirectUploadPresignAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.DirectUploadSessionJdbcAdapter;
-import com.louiekury.media.upload.application.port.in.command.CompleteUploadJobUseCase;
-import com.louiekury.media.upload.application.port.in.command.CreateUploadJobUseCase;
-import com.louiekury.media.upload.application.port.in.command.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
-import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.application.port.out.PresignDirectUploadPort;
 import com.louiekury.media.upload.application.port.out.PublishDirectMediaPort;
 import com.louiekury.media.upload.application.service.command.DirectUploadService;
@@ -49,10 +45,6 @@ public class DirectUploadConfiguration {
         PresignDirectUploadPort signer,
         GetMediaObjectUseCase objects,
         CreateMediaStorageUseCase storage,
-        GetUploadJobPort jobs,
-        CreateUploadJobUseCase prepareJob,
-        CompleteUploadJobUseCase completeJob,
-        RecoverUploadJobUseCase recovery,
         PublishDirectMediaPort media,
         @Value("${media.s3.prefix:}") String keyPrefix,
         @Value("${media.direct-upload.url-lifetime:5m}") Duration urlLifetime,
@@ -65,10 +57,6 @@ public class DirectUploadConfiguration {
             signer,
             objects,
             storage,
-            jobs,
-            prepareJob,
-            completeJob,
-            recovery,
             media,
             Clock.systemUTC(),
             keyPrefix,

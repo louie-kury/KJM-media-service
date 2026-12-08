@@ -34,11 +34,6 @@ media:
     session-lifetime: ${MEDIA_DIRECT_UPLOAD_SESSION_LIFETIME:30m}
     completion-lease: ${MEDIA_DIRECT_UPLOAD_COMPLETION_LEASE:5m}
     result-lifetime: ${MEDIA_DIRECT_UPLOAD_RESULT_LIFETIME:24h}
-  upload-recovery:
-    enabled: ${MEDIA_UPLOAD_RECOVERY_ENABLED:false}
-    fixed-delay: ${MEDIA_UPLOAD_RECOVERY_FIXED_DELAY:1m}
-    page-size: ${MEDIA_UPLOAD_RECOVERY_PAGE_SIZE:20}
-    grace-period: ${MEDIA_UPLOAD_RECOVERY_GRACE_PERIOD:1m}
 
 springdoc:
   api-docs:
