@@ -8,6 +8,7 @@ import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapter;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
+import com.louiekury.media.storage.application.model.ObservedObject;
 import com.louiekury.media.upload.application.port.in.command.DirectUploadUseCase;
 import com.louiekury.media.upload.application.port.in.command.UploadMediaUseCase;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
@@ -26,6 +27,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -48,6 +50,8 @@ import org.springframework.jdbc.datasource.init.ScriptUtils;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -152,6 +156,36 @@ class MediaV1MySqlIntegrationTest {
     }
 
     @Test
+    @DisplayName("기존 첨부 유형이 소문자이면 데이터를 바꾸기 전에 적용을 멈춘다")
+    void stopsBeforeChangingTablesWhenExistingAttachmentTypeIsNotCanonical() throws Exception {
+        withTeamSchema(db -> {
+            execute(db, "UPDATE media_attachment SET target_type='post' WHERE id=51");
+
+            assertThrows(ScriptStatementFailedException.class, () -> run(db, "02-apply.sql"));
+
+            assertTeamSchemaUnchanged(db);
+            assertEquals("post", single(db, "SELECT target_type FROM media_attachment WHERE id=51", String.class));
+        });
+    }
+
+    @Test
+    @DisplayName("Safe Updates가 켜져 있으면 DDL 전에 중단하고 정상 설정에서 재적용할 수 있다")
+    void stopsBeforeChangingTablesWhenSafeUpdatesAreEnabled() throws Exception {
+        withTeamSchema(db -> {
+            execute(db, "SET SESSION SQL_SAFE_UPDATES=1");
+
+            assertThrows(ScriptStatementFailedException.class, () -> run(db, "02-apply.sql"));
+
+            assertTeamSchemaUnchanged(db);
+            assertEquals(1L, count(db, "SELECT @@SESSION.SQL_SAFE_UPDATES"));
+            execute(db, "SET SESSION SQL_SAFE_UPDATES=0");
+            run(db, "02-apply.sql");
+            run(db, "02-apply.sql");
+            assertEquals("POST_ATTACHMENT", single(db, "SELECT media_usage FROM media WHERE id=41", String.class));
+        });
+    }
+
+    @Test
     @DisplayName("동시 완료 이후 응답을 잃어도 같은 업로더는 기존 미디어를 읽고 다른 업로더는 거절된다")
     void completesOnlyOnceAndReplaysExistingIdForOwner() throws Exception {
         withTeamSchema(db -> {
@@ -205,27 +239,85 @@ class MediaV1MySqlIntegrationTest {
     }
 
     @Test
-    @DisplayName("미디어 등록이 실패하면 같은 트랜잭션의 세션 완료 갱신도 롤백한다")
-    void rollsBackPublicationWhenCompletionCannotCommit() throws Exception {
+    @DisplayName("직접 업로드는 DB 등록 실패 후 이미 저장한 객체로 같은 미디어를 한 번만 완료한다")
+    void retriesDirectPublicationAfterDatabaseFailure() throws Exception {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
-            execute(db, """
-                CREATE TRIGGER reject_publication BEFORE INSERT ON media
-                FOR EACH ROW
-                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'isolated test failure'
-                """);
+            rejectMediaInsert(db);
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
-                var started = direct.start(request(OWNER, "rollback", "upload.png"));
-                storage.objects.put("direct-upload-candidates/" + started.getUploadId(), PNG);
+                UUID uploadId = direct.start(request(OWNER, "rollback", "upload.png")).getUploadId();
+                String candidateKey = "direct-upload-candidates/" + uploadId;
+                String finalKey = "direct-upload-final/" + uploadId;
+                storage.objects.put(candidateKey, PNG);
 
-                assertThrows(DataAccessException.class, () -> direct.complete(OWNER, started.getUploadId()));
+                assertThrows(DataAccessException.class, () -> direct.complete(OWNER, uploadId));
 
+                assertArrayEquals(PNG, storage.objects.get(finalKey));
                 assertEquals(0L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
                 assertEquals(
                     0L,
                     count(db, "SELECT COUNT(*) FROM direct_upload_session WHERE completed_at IS NOT NULL")
                 );
+                execute(db, "DROP TRIGGER reject_publication");
+                byte[] changedCandidate = PNG.clone();
+                changedCandidate[changedCandidate.length - 1]++;
+                storage.objects.put(candidateKey, changedCandidate);
+                assertEquals(
+                    ErrorCode.STORAGE_KEY_CONFLICT,
+                    assertThrows(BusinessException.class, () -> direct.complete(OWNER, uploadId)).getErrorCode()
+                );
+                assertEquals(0L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
+
+                storage.objects.put(candidateKey, PNG);
+                UUID mediaId = direct.complete(OWNER, uploadId).orElseThrow().getMediaId();
+                assertEquals(mediaId, direct.complete(OWNER, uploadId).orElseThrow().getMediaId());
+                assertEquals(1L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
+                assertEquals(2, storage.objects.size());
+                assertArrayEquals(PNG, storage.objects.get(finalKey));
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("multipart는 DB 등록 실패 후 같은 요청만 기존 객체로 등록한다")
+    void retriesMultipartPublicationAfterDatabaseFailure() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            rejectMediaInsert(db);
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
+                var uploads = app.getBean(UploadMediaUseCase.class);
+                String key = "multipart-db-retry";
+                String rowsForRequest = "SELECT COUNT(*) FROM media WHERE idempotency_key='multipart-db-retry'";
+
+                assertThrows(DataAccessException.class, () -> uploads.uploadMedia(multipart(PNG, key)));
+                assertEquals(0L, count(db, rowsForRequest));
+                assertEquals(1, storage.objects.size());
+                String objectKey = storage.objects.keySet().iterator().next();
+                assertArrayEquals(PNG, storage.objects.get(objectKey));
+                execute(db, "DROP TRIGGER reject_publication");
+
+                byte[] changedBytes = PNG.clone();
+                changedBytes[changedBytes.length - 1]++;
+                assertAll(
+                    () -> assertMultipartConflict(uploads, multipart(changedBytes, key)),
+                    () -> assertMultipartConflict(
+                        uploads,
+                        multipart(PNG, key, "changed.png", MediaUsage.POST_ATTACHMENT)
+                    ),
+                    () -> assertMultipartConflict(
+                        uploads,
+                        multipart(PNG, key, "upload.png", MediaUsage.MEMBER_PROFILE)
+                    ),
+                    () -> assertEquals(0L, count(db, rowsForRequest)),
+                    () -> {
+                        UUID mediaId = uploads.uploadMedia(multipart(PNG, key)).getMediaId();
+                        assertEquals(mediaId, uploads.uploadMedia(multipart(PNG, key)).getMediaId());
+                        assertEquals(1L, count(db, rowsForRequest));
+                    }
+                );
+                assertEquals(1, storage.objects.size());
+                assertArrayEquals(PNG, storage.objects.get(objectKey));
             }
         });
     }
@@ -334,9 +426,33 @@ class MediaV1MySqlIntegrationTest {
         }
     }
 
+    private static void assertTeamSchemaUnchanged(Connection db) throws SQLException {
+        assertEquals(List.of("media", "media_attachment", "outbox"), tables(db));
+        assertEquals(0L, count(db, """
+            SELECT COUNT(*) FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='media' AND COLUMN_NAME='direct_upload_uuid'
+            """));
+    }
+
+    private static void rejectMediaInsert(Connection db) throws SQLException {
+        execute(db, """
+            CREATE TRIGGER reject_publication BEFORE INSERT ON media
+            FOR EACH ROW
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'isolated test failure'
+            """);
+    }
+
+    private static void assertMultipartConflict(UploadMediaUseCase uploads, UploadMediaRequestDto request) {
+        var conflict = assertThrows(BusinessException.class, () -> uploads.uploadMedia(request));
+        assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT, conflict.getErrorCode());
+    }
+
     private static UploadMediaRequestDto multipart(byte[] contents, String key) {
-        return UploadMediaRequestDto
-            .of(OWNER, MediaUsage.POST_ATTACHMENT, "upload.png", "image/png", new ByteArrayInputStream(contents), key);
+        return multipart(contents, key, "upload.png", MediaUsage.POST_ATTACHMENT);
+    }
+
+    private static UploadMediaRequestDto multipart(byte[] contents, String key, String fileName, MediaUsage usage) {
+        return UploadMediaRequestDto.of(OWNER, usage, fileName, "image/png", new ByteArrayInputStream(contents), key);
     }
 
     private static DirectUploadStartRequestDto request(UUID owner, String key, String fileName) {
@@ -492,6 +608,7 @@ class MediaV1MySqlIntegrationTest {
 
     private static final class MemoryStorage extends S3MediaObjectStorageAdapter {
         private final Map<String, byte[]> objects = new ConcurrentHashMap<>();
+        private final Map<String, ObservedObject> metadata = new ConcurrentHashMap<>();
         private Consumer<String> beforeWrite = key -> {
         };
 
@@ -509,7 +626,24 @@ class MediaV1MySqlIntegrationTest {
         }
 
         @Override
+        public Optional<ObservedObject> getMediaObjectMetadata(String key) {
+            return Optional.ofNullable(metadata.get(key));
+        }
+
+        @Override
         public void createMediaObject(String key, Path file, MediaType mediaType, long size, String checksum) {
+            createMediaObject(key, file, mediaType, size, checksum, null);
+        }
+
+        @Override
+        public void createMediaObject(
+            String key,
+            Path file,
+            MediaType mediaType,
+            long size,
+            String checksum,
+            String publicationRequestSha256
+        ) {
             beforeWrite.accept(key);
             try {
                 byte[] contents = Files.readAllBytes(file);
@@ -517,6 +651,12 @@ class MediaV1MySqlIntegrationTest {
                 if (objects.putIfAbsent(key, contents) != null) {
                     throw new StorageException(StorageFailure.KEY_CONFLICT, key);
                 }
+                metadata
+                    .put(
+                        key,
+                        ObservedObject
+                            .of(key, size, mediaType.getMimeType(), checksum, "FULL_OBJECT", publicationRequestSha256)
+                    );
             } catch (IOException error) {
                 throw new AssertionError(error);
             }

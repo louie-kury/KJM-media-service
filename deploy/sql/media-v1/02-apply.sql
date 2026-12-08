@@ -24,6 +24,7 @@ SET @v1_known_session = EXISTS (
 SET @v1_error = CASE
     WHEN @v1_schema IS NULL OR CAST(@v1_schema AS BINARY) <> 'svc_media' THEN 'Media V1 requires svc_media'
     WHEN @@SESSION.foreign_key_checks <> 1 THEN 'Media V1 requires foreign_key_checks = 1'
+    WHEN @@SESSION.sql_safe_updates <> 0 THEN 'Media V1 requires SQL_SAFE_UPDATES = 0'
     WHEN @v1_innodb_tables <> 3 OR @v1_unexpected_tables <> 0 THEN 'Media V1 requires the initial three InnoDB tables'
     WHEN @v1_session_exists AND NOT @v1_known_session THEN 'Media V1 encountered an unrecognized session table'
     ELSE NULL
@@ -217,13 +218,16 @@ END;
 SELECT @v1_error AS preflight_error;
 SELECT UUID_TO_BIN(@v1_error) AS preflight_assertion;
 
-SET @v1_duplicate_attachments = NULL, @v1_unsafe_keys = NULL, @v1_orphan_attachments = NULL;
+SET @v1_duplicate_attachments = NULL, @v1_unsafe_keys = NULL, @v1_orphan_attachments = NULL,
+    @v1_noncanonical_targets = NULL;
 SET @v1_sql = IF(@v1_error IS NULL, '
     SELECT EXISTS (SELECT 1 FROM media_attachment GROUP BY media_id HAVING COUNT(*) > 1),
            EXISTS (SELECT 1 FROM media WHERE OCTET_LENGTH(object_key) > 1024
                    OR CAST(object_key AS BINARY) <> CAST(CONVERT(object_key USING utf8mb4) AS BINARY)),
-           EXISTS (SELECT 1 FROM media_attachment a LEFT JOIN media m ON m.id = a.media_id WHERE m.id IS NULL)
-    INTO @v1_duplicate_attachments, @v1_unsafe_keys, @v1_orphan_attachments', 'DO 0');
+           EXISTS (SELECT 1 FROM media_attachment a LEFT JOIN media m ON m.id = a.media_id WHERE m.id IS NULL),
+           EXISTS (SELECT 1 FROM media_attachment WHERE CAST(target_type AS BINARY) NOT IN
+                   (''PROFILE'', ''POST'', ''PET'', ''CONSULTATION''))
+    INTO @v1_duplicate_attachments, @v1_unsafe_keys, @v1_orphan_attachments, @v1_noncanonical_targets', 'DO 0');
 PREPARE media_v1_statement FROM @v1_sql;
 EXECUTE media_v1_statement;
 DEALLOCATE PREPARE media_v1_statement;
@@ -231,10 +235,12 @@ DEALLOCATE PREPARE media_v1_statement;
 SET @v1_error = CASE
     WHEN @v1_error IS NOT NULL THEN @v1_error
     WHEN @v1_duplicate_attachments IS NULL OR @v1_unsafe_keys IS NULL OR @v1_orphan_attachments IS NULL
+        OR @v1_noncanonical_targets IS NULL
         THEN 'Media V1 data preflight did not complete'
     WHEN @v1_duplicate_attachments THEN 'Media V1 requires at most one existing attachment per media'
     WHEN @v1_unsafe_keys THEN 'Media V1 found object keys over 1024 bytes or incompatible UTF-8'
     WHEN @v1_orphan_attachments THEN 'Media V1 found attachments without media'
+    WHEN @v1_noncanonical_targets THEN 'Media V1 found noncanonical attachment target types'
     ELSE NULL
 END;
 SELECT @v1_error AS preflight_error;

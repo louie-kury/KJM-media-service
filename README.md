@@ -189,7 +189,7 @@ X-Internal-Token: <Gateway 발급 게시판 서비스 JWT>
    if ($LASTEXITCODE -ne 0) { throw '마이그레이션 사전 조회에 실패했습니다.' }
    ```
 
-   최초 적용은 세 테이블만 있을 때 진행합니다. `media_with_multiple_attachments`, `attachments_without_media`, `unsafe_object_keys`가 모두 `0`이어야 합니다. 각 테이블의 `row_count`와 `row_checksum`을 기록합니다. 테이블이나 DDL이 예상과 다르면 적용을 멈추고 같은 DB에 이전 변경이 있었는지 확인합니다.
+   최초 적용은 세 테이블만 있을 때 진행합니다. `media_with_multiple_attachments`, `attachments_without_media`, `unsafe_object_keys`, `noncanonical_attachment_targets`가 모두 `0`이어야 합니다. 소문자 `post`처럼 표준 표기와 다른 첨부가 있으면 DB 담당자와 원래 대상을 확인한 뒤 다시 검사합니다. 각 테이블의 `row_count`와 `row_checksum`을 기록합니다. 테이블이나 DDL이 예상과 다르면 적용을 멈추고 같은 DB에 이전 변경이 있었는지 확인합니다.
 
 2. 마이그레이션 계정으로 [02-apply.sql](deploy/sql/media-v1/02-apply.sql)을 실행합니다.
 
@@ -199,7 +199,9 @@ X-Internal-Token: <Gateway 발급 게시판 서비스 JWT>
    if ($LASTEXITCODE -ne 0) { throw 'V1 SQL 적용을 중단했습니다. 직전 preflight_error와 SQL 오류를 확인하세요.' }
    ```
 
-   MySQL은 DDL 문별로 커밋합니다. 중간 오류 후에는 실제 DDL과 직전 성공 문장을 확인합니다. 스크립트가 인식하는 중간 상태로 확인돼 원인을 해결했다면 쓰기를 중지한 상태에서 같은 파일로 이어 적용할 수 있습니다. 예상 밖 상태에서는 복원 절차를 검토합니다.
+   적용 연결의 `SQL_SAFE_UPDATES`가 `1`이면 스크립트는 DDL 실행 전에 중단합니다. MySQL 클라이언트 옵션 파일에서 켰다면 이 배치에만 `--skip-safe-updates`를 지정합니다. Workbench 등에서는 마이그레이션을 실행할 연결에서 `SET SESSION SQL_SAFE_UPDATES = 0`을 실행한 뒤 같은 연결에서 적용합니다. [MySQL Safe Updates](https://dev.mysql.com/doc/refman/8.4/en/mysql-tips.html)
+
+   MySQL은 DDL 문별로 커밋합니다. 중간 오류 후에는 실제 DDL과 직전 성공 문장을 확인합니다. 이전 스크립트에서 마지막 갱신이 `1175`로 실패한 경우에도 이 확인을 먼저 합니다. 스크립트가 인식하는 중간 상태로 확인돼 원인을 해결했다면 쓰기를 중지한 상태에서 같은 파일로 이어 적용하고 사후 검사를 실행합니다. 예상 밖 상태에서는 복원 절차를 검토합니다.
 
 3. [03-verify.sql](deploy/sql/media-v1/03-verify.sql)로 적용 상태를 조회합니다.
 
@@ -211,7 +213,7 @@ X-Internal-Token: <Gateway 발급 게시판 서비스 JWT>
 
    - 테이블이 `media`, `media_attachment`, `outbox`, `direct_upload_session`이며, 기존 세 테이블의 `row_count`와 `row_checksum`이 적용 전과 일치하는지 확인합니다.
    - `direct_upload_session.upload_uuid` PK, `(uploader_uuid, idempotency_key)` UNIQUE, 크기·만료·처리권·종료 상태 CHECK 4개의 `ENFORCED=YES`를 확인합니다. `media.direct_upload_uuid`의 UNIQUE/FK, multipart 요청 키 UNIQUE, `media_attachment.media_id`의 FK/UNIQUE도 확인합니다.
-   - `inconsistent_session_links`, `attachments_without_media`, `unclassified_post_attachments`는 모두 `0`이어야 합니다. 기존 `POST` 첨부의 확인 가능한 미디어는 `POST_ATTACHMENT`로 채웁니다. `legacy_media_without_usage`는 용도를 확정할 수 없어 원래 데이터가 보존된 행 수입니다. 이 행은 용도를 확인할 때까지 조회·첨부에 사용할 수 없습니다.
+   - `inconsistent_session_links`, `attachments_without_media`, `noncanonical_attachment_targets`, `unclassified_post_attachments`는 모두 `0`이어야 합니다. 기존 `POST` 첨부의 확인 가능한 미디어는 `POST_ATTACHMENT`로 채웁니다. `legacy_media_without_usage`는 용도를 확정할 수 없어 원래 데이터가 보존된 행 수입니다. 이 행은 용도를 확인할 때까지 조회·첨부에 사용할 수 없습니다.
    - 미디어의 실제 DB 계정으로 접속해 `SHOW GRANTS`를 따로 확인합니다. 서비스는 세션에 `SELECT`, `INSERT`, `UPDATE`, `media`에 `SELECT`, `INSERT`, `UPDATE`, `media_attachment`에 `SELECT`, `INSERT`를 사용합니다. 쓰기를 재개하기 전에 승인된 V1 앱의 기동과 읽기를 확인하고, 쓰기를 재개한 뒤 같은 요청의 결과 ID와 기존 파일·첨부를 기능 테스트합니다.
 
 ## 테스트 코드 개발 참고

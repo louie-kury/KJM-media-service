@@ -1,6 +1,6 @@
 -- Read-only. Select the approved development svc_media database in the client.
 SELECT DATABASE() AS schema_name, VERSION() AS mysql_version, CURRENT_USER() AS account,
-       @@SESSION.foreign_key_checks AS foreign_key_checks;
+       @@SESSION.foreign_key_checks AS foreign_key_checks, @@SESSION.sql_safe_updates AS sql_safe_updates;
 SELECT UUID_TO_BIN(IF(CAST(DATABASE() AS BINARY) = 'svc_media', NULL, 'Media V1 requires svc_media'))
     AS schema_assertion;
 SHOW GRANTS;
@@ -23,6 +23,8 @@ SELECT
     (SELECT COUNT(*) FROM media WHERE OCTET_LENGTH(object_key) > 1024
         OR CAST(object_key AS BINARY) <> CAST(CONVERT(object_key USING utf8mb4) AS BINARY))
         AS unsafe_object_keys,
+    (SELECT COUNT(*) FROM media_attachment WHERE CAST(target_type AS BINARY) NOT IN
+        ('PROFILE', 'POST', 'PET', 'CONSULTATION')) AS noncanonical_attachment_targets,
     (SELECT COUNT(*) FROM media_attachment WHERE CAST(target_type AS BINARY) = 'POST')
         AS legacy_post_attachments;
 

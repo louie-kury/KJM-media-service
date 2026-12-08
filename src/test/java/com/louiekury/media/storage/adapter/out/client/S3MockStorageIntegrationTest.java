@@ -7,6 +7,8 @@ import com.louiekury.media.storage.application.StorageFailure;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.Base64;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -53,7 +55,7 @@ class S3MockStorageIntegrationTest {
     }
 
     @Test
-    @DisplayName("같은 키에 조건부 PUT이 충돌하면 원래 객체를 보존한다")
+    @DisplayName("같은 키에 조건부 PUT이 충돌하면 원래 객체와 요청 지문을 보존한다")
     void conditionalPutPreservesOriginalObjectOnConflict() throws Exception {
         byte[] original = {1, 2, 3};
         byte[] replacement = {4, 5, 6};
@@ -70,7 +72,11 @@ class S3MockStorageIntegrationTest {
             )) {
             client.createBucket(b -> b.bucket("media-test-bucket"));
             Files.write(file, original);
-            storage.createMediaObject("test-file.png", file, MediaType.PNG, original.length);
+            var sha256 = MessageDigest.getInstance("SHA-256");
+            String checksum = Base64.getEncoder().encodeToString(sha256.digest(original));
+            String requestFingerprint = Base64.getEncoder().encodeToString(sha256.digest(replacement));
+            storage
+                .createMediaObject("test-file.png", file, MediaType.PNG, original.length, checksum, requestFingerprint);
             assertArrayEquals(
                 original,
                 client.getObjectAsBytes(b -> b.bucket("media-test-bucket").key("test-file.png")).asByteArray()
@@ -81,6 +87,8 @@ class S3MockStorageIntegrationTest {
                 () -> storage.createMediaObject("test-file.png", file, MediaType.PNG, replacement.length)
             );
             assertEquals(StorageFailure.KEY_CONFLICT, error.getFailure());
+            var observed = storage.getMediaObjectMetadata("test-file.png").orElseThrow();
+            assertEquals(requestFingerprint, observed.getPublicationRequestSha256());
             assertArrayEquals(
                 original,
                 client.getObjectAsBytes(b -> b.bucket("media-test-bucket").key("test-file.png")).asByteArray()

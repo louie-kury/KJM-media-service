@@ -9,4 +9,15 @@ public interface CreateMediaObjectPort {
     }
 
     void createMediaObject(String key, Path file, MediaType type, long sizeBytes, String checksumSha256);
+
+    default void createMediaObject(
+        String key,
+        Path file,
+        MediaType type,
+        long sizeBytes,
+        String checksumSha256,
+        String publicationRequestSha256
+    ) {
+        createMediaObject(key, file, type, sizeBytes, checksumSha256);
+    }
 }

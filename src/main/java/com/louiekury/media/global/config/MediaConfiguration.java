@@ -48,7 +48,14 @@ public class MediaConfiguration {
         S3MediaObjectStorageAdapter storage,
         LocalTemporaryMediaFileAdapter temporaryFiles
     ) {
-        return new CreateMediaStorageService(validator, storage, temporaryFiles, temporaryFiles, temporaryFiles);
+        return new CreateMediaStorageService(
+            validator,
+            storage,
+            storage,
+            temporaryFiles,
+            temporaryFiles,
+            temporaryFiles
+        );
     }
 
     @Bean

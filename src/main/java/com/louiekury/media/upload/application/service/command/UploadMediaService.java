@@ -51,7 +51,7 @@ public class UploadMediaService implements UploadMediaUseCase {
         CreateMediaStorageResultDto stored;
         var transfer = new Transfer(request);
         try {
-            stored = storage.createMediaStorageForPublication(storageRequest, transfer::beforePut);
+            stored = storage.createMultipartMediaStorageForPublication(storageRequest, transfer::beforePut);
         } catch (AlreadyPublished replay) {
             return replay.detail;
         } catch (BusinessException failure) {

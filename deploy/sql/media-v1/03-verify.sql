@@ -30,6 +30,8 @@ SELECT
         AS inconsistent_session_links,
     (SELECT COUNT(*) FROM media_attachment a LEFT JOIN media m ON m.id = a.media_id WHERE m.id IS NULL)
         AS attachments_without_media,
+    (SELECT COUNT(*) FROM media_attachment WHERE CAST(target_type AS BINARY) NOT IN
+        ('PROFILE', 'POST', 'PET', 'CONSULTATION')) AS noncanonical_attachment_targets,
     (SELECT COUNT(*) FROM media_attachment a JOIN media m ON m.id = a.media_id
      WHERE CAST(a.target_type AS BINARY) = 'POST' AND NOT (CAST(m.media_usage AS BINARY) <=> 'POST_ATTACHMENT'))
         AS unclassified_post_attachments,
