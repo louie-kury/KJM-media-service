@@ -18,9 +18,7 @@ public class PublishedMediaJpaEntity {
     private Long id;
     @Column(name = "uuid", nullable = false, length = 36)
     private String uuid;
-    @Column(name = "upload_job_uuid", nullable = false, columnDefinition = "BINARY(16)")
-    private byte[] uploadJobId;
-    @Column(name = "media_usage", nullable = false, length = 32)
+    @Column(name = "media_usage", length = 32)
     private String usage;
     @Column(name = "file_name", nullable = false, length = 255)
     private String fileName;

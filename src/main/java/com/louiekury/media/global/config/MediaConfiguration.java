@@ -4,27 +4,13 @@ import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapte
 import com.louiekury.media.storage.adapter.out.file.LocalTemporaryMediaFileAdapter;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
-import com.louiekury.media.storage.application.getmediaobjectmetadata.GetMediaObjectMetadataService;
-import com.louiekury.media.storage.application.getmediaobjectmetadata.GetMediaObjectMetadataUseCase;
 import com.louiekury.media.upload.adapter.out.mysql.PublishedMediaPersistenceAdapter;
-import com.louiekury.media.upload.adapter.out.mysql.UploadJobPersistenceAdapter;
-import com.louiekury.media.upload.adapter.out.mysql.mapper.UploadJobPersistenceMapper;
-import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaJpaRepository;
-import com.louiekury.media.upload.adapter.out.mysql.repository.UploadJobJpaRepository;
-import com.louiekury.media.upload.application.port.in.command.CompleteUploadJobUseCase;
-import com.louiekury.media.upload.application.port.in.command.CreatePreparedUploadUseCase;
-import com.louiekury.media.upload.application.port.in.command.CreateUploadJobUseCase;
-import com.louiekury.media.upload.application.port.in.command.RecoverUploadJobUseCase;
 import com.louiekury.media.upload.application.port.out.PublishMediaPort;
-import com.louiekury.media.upload.application.port.out.UploadRequestPort;
-import com.louiekury.media.upload.application.service.command.CompleteUploadJobService;
-import com.louiekury.media.upload.application.service.command.CreatePreparedUploadService;
-import com.louiekury.media.upload.application.service.command.CreateUploadJobService;
-import com.louiekury.media.upload.application.service.command.RecoverUploadJobService;
 import com.louiekury.media.upload.application.service.command.UploadMediaService;
 import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import java.time.Clock;
+import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -66,68 +52,16 @@ public class MediaConfiguration {
     }
 
     @Bean
-    GetMediaObjectMetadataService mediaObjectMetadataService(S3MediaObjectStorageAdapter storage) {
-        return new GetMediaObjectMetadataService(storage);
-    }
-
-    @Bean
-    UploadJobPersistenceMapper uploadJobPersistenceMapper() {
-        return new UploadJobPersistenceMapper();
-    }
-
-    @Bean
-    UploadJobPersistenceAdapter uploadJobPersistenceAdapter(
-        UploadJobJpaRepository repository,
-        UploadJobPersistenceMapper mapper
-    ) {
-        return new UploadJobPersistenceAdapter(repository, mapper);
-    }
-
-    @Bean
-    CreateUploadJobService createUploadJobService(UploadJobPersistenceAdapter jobs) {
-        return new CreateUploadJobService(jobs);
-    }
-
-    @Bean
-    CompleteUploadJobService completeUploadJobService(UploadJobPersistenceAdapter jobs) {
-        return new CompleteUploadJobService(jobs, jobs, Clock.systemUTC());
-    }
-
-    @Bean
-    CreatePreparedUploadService preparedUploadService(
-        CreateMediaStorageUseCase storage,
-        CreateUploadJobUseCase jobs,
-        CompleteUploadJobUseCase completion,
-        UploadRequestPort requests,
-        @Value("${media.s3.prefix:}") String keyPrefix
-    ) {
-        return new CreatePreparedUploadService(storage, jobs, completion, keyPrefix, Clock.systemUTC(), requests);
-    }
-
-    @Bean
-    RecoverUploadJobService recoverUploadJobService(
-        UploadJobPersistenceAdapter jobs,
-        GetMediaObjectMetadataUseCase metadata,
-        CompleteUploadJobUseCase completion
-    ) {
-        return new RecoverUploadJobService(jobs, metadata, completion, Clock.systemUTC());
-    }
-
-    @Bean
-    PublishedMediaPersistenceAdapter publishedMediaPersistenceAdapter(
-        PublishedMediaJpaRepository repository,
-        UploadJobPersistenceMapper mapper
-    ) {
-        return new PublishedMediaPersistenceAdapter(repository, mapper, Clock.systemUTC());
+    PublishedMediaPersistenceAdapter publishedMediaPersistenceAdapter(DataSource dataSource) {
+        return new PublishedMediaPersistenceAdapter(dataSource, Clock.systemUTC());
     }
 
     @Bean
     UploadMediaService uploadMediaService(
-        CreatePreparedUploadUseCase preparedUpload,
-        RecoverUploadJobUseCase recovery,
-        UploadRequestPort requests,
-        PublishMediaPort media
+        CreateMediaStorageUseCase storage,
+        PublishMediaPort media,
+        @Value("${media.s3.prefix:}") String keyPrefix
     ) {
-        return new UploadMediaService(preparedUpload, recovery, requests, media);
+        return new UploadMediaService(storage, media, keyPrefix);
     }
 }

@@ -10,27 +10,19 @@ import com.louiekury.media.storage.application.port.in.dto.CreateMediaStorageRes
 import com.louiekury.media.storage.application.port.in.query.GetMediaObjectUseCase;
 import com.louiekury.media.upload.application.UploadJobValidator;
 import com.louiekury.media.upload.application.model.DirectUploadSession;
-import com.louiekury.media.upload.application.port.in.command.CompleteUploadJobUseCase;
-import com.louiekury.media.upload.application.port.in.command.CreateUploadJobUseCase;
 import com.louiekury.media.upload.application.port.in.command.DirectUploadUseCase;
-import com.louiekury.media.upload.application.port.in.command.RecoverUploadJobUseCase;
-import com.louiekury.media.upload.application.port.in.dto.CreateUploadJobRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartResultDto;
-import com.louiekury.media.upload.application.port.in.dto.RecoverUploadJobResultDto.Status;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
-import com.louiekury.media.upload.application.port.out.GetUploadJobPort;
 import com.louiekury.media.upload.application.port.out.PresignDirectUploadPort;
 import com.louiekury.media.upload.application.port.out.PublishDirectMediaPort;
-import com.louiekury.media.upload.domain.UploadJob;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.transaction.annotation.Propagation;
@@ -46,10 +38,6 @@ public class DirectUploadService implements DirectUploadUseCase {
     private final PresignDirectUploadPort signer;
     private final GetMediaObjectUseCase objects;
     private final CreateMediaStorageUseCase storage;
-    private final GetUploadJobPort jobs;
-    private final CreateUploadJobUseCase prepareJob;
-    private final CompleteUploadJobUseCase completeJob;
-    private final RecoverUploadJobUseCase recovery;
     private final PublishDirectMediaPort media;
     private final Clock clock;
     private final String keyPrefix;
@@ -63,10 +51,6 @@ public class DirectUploadService implements DirectUploadUseCase {
         PresignDirectUploadPort signer,
         GetMediaObjectUseCase objects,
         CreateMediaStorageUseCase storage,
-        GetUploadJobPort jobs,
-        CreateUploadJobUseCase prepareJob,
-        CompleteUploadJobUseCase completeJob,
-        RecoverUploadJobUseCase recovery,
         PublishDirectMediaPort media,
         Clock clock,
         String keyPrefix,
@@ -79,10 +63,6 @@ public class DirectUploadService implements DirectUploadUseCase {
         this.signer = signer;
         this.objects = objects;
         this.storage = storage;
-        this.jobs = jobs;
-        this.prepareJob = prepareJob;
-        this.completeJob = completeJob;
-        this.recovery = recovery;
         this.media = media;
         this.clock = clock;
         this.keyPrefix = keyPrefix.isEmpty() ? "" : keyPrefix.replaceFirst("/+\\z", "") + "/";
@@ -168,37 +148,24 @@ public class DirectUploadService implements DirectUploadUseCase {
         DirectUploadSession session = ownedSession(uploaderId, uploadId);
         Instant now = now();
         if (publishedOrRejected(session, now)) {
-            return Optional.of(media.publishDirectUpload(uploadId));
+            return Optional.of(completedResult(uploadId));
         }
         if (processing(session, now)) {
             return Optional.empty();
         }
-        boolean expired = !now.isBefore(session.getExpiresAt());
+        requireUnexpired(session, now);
+
         UUID token = UUID.randomUUID();
-        UploadJob expiredJob = expired ? loadExpiredJob(session, now) : null;
-        boolean claimed = expired
-            ? sessions.claimRecovery(uploadId, token, now, now.plus(completionLease), now.minus(resultLifetime))
-            : sessions.claim(uploadId, token, now, now.plus(completionLease));
-        if (!claimed) {
-            return publishedOrRejected(ownedSession(uploaderId, uploadId), now())
-                ? Optional.of(media.publishDirectUpload(uploadId))
-                : Optional.empty();
+        if (!sessions.claim(uploadId, token, now, now.plus(completionLease))) {
+            return afterLostClaim(uploaderId, uploadId);
         }
         try {
-            if (expired) {
-                if (!expiredJob.isCompleted() && !recoverOrAllowRestaging(uploadId)) {
-                    throw new BusinessException(ErrorCode.DIRECT_UPLOAD_EXPIRED);
-                }
-            } else {
-                prepareAndComplete(session, token);
-            }
-            if (!sessions.finish(uploadId, token, now())) {
-                return Optional.empty();
-            }
-            return Optional.of(media.publishDirectUpload(uploadId));
+            CreateMediaStorageResultDto stored = storeCandidate(session, token);
+            var published = media.completeDirectUpload(session, token, stored, now());
+            return published.isPresent() ? published : afterLostClaim(uploaderId, uploadId);
         } catch (BusinessException error) {
             if (error.getErrorCode() == ErrorCode.DIRECT_UPLOAD_IN_PROGRESS) {
-                return Optional.empty();
+                return afterLostClaim(uploaderId, uploadId);
             }
             if (isFileRejection(error.getErrorCode())) {
                 sessions.reject(uploadId, token, error.getErrorCode());
@@ -209,57 +176,39 @@ public class DirectUploadService implements DirectUploadUseCase {
         }
     }
 
-    private void prepareAndComplete(DirectUploadSession session, UUID token) {
-        UUID uploadId = session.getId();
-        UploadJob existing = jobs.getUploadJob(uploadId).orElse(null);
-        if (existing != null) {
-            checkJobIdentity(session, existing);
-            if (existing.isCompleted() || recoverOrAllowRestaging(uploadId)) {
-                return;
-            }
+    private Optional<UploadMediaResultDto> afterLostClaim(UUID uploaderId, UUID uploadId) {
+        DirectUploadSession current = ownedSession(uploaderId, uploadId);
+        Instant now = now();
+        if (publishedOrRejected(current, now)) {
+            return Optional.of(completedResult(uploadId));
         }
+        if (!processing(current, now)) {
+            requireUnexpired(current, now);
+        }
+        return Optional.empty();
+    }
+
+    private UploadMediaResultDto completedResult(UUID uploadId) {
+        return media.findDirectUpload(uploadId).orElseThrow(() -> new BusinessException(ErrorCode.STORAGE_UNAVAILABLE));
+    }
+
+    private CreateMediaStorageResultDto storeCandidate(DirectUploadSession session, UUID token) {
         try (InputStream input = candidate(session)) {
             var request = CreateMediaStorageRequestDto
-                .of(USAGE, session.getFileName(), session.getContentType(), input, finalKey(uploadId));
-            storage.createMediaStorage(request, snapshot -> recordPrepared(session, token, existing, snapshot));
+                .of(USAGE, session.getFileName(), session.getContentType(), input, finalKey(session.getId()));
+            return storage
+                .createMediaStorageForPublication(request, snapshot -> refreshForStorage(session, token, snapshot));
         } catch (IOException failure) {
             throw new BusinessException(ErrorCode.STORAGE_UNAVAILABLE, failure);
         } catch (BusinessException failure) {
-            if (shouldCheckStoredObject(failure) && jobs.getUploadJob(uploadId).isPresent()
-                && recoverOrAllowRestaging(uploadId)) {
-                return;
-            }
             if (failure.getErrorCode() == ErrorCode.VALIDATION_READ_ERROR) {
                 throw new BusinessException(ErrorCode.STORAGE_UNAVAILABLE, failure);
             }
             throw failure;
         }
-        UploadJob prepared = jobs
-            .getUploadJob(uploadId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.STORAGE_UNAVAILABLE));
-        checkJobIdentity(session, prepared);
-        if (completeJob.completeUploadJob(prepared).isEmpty() && !recoverOrAllowRestaging(uploadId)) {
-            throw new BusinessException(ErrorCode.STORAGE_UNAVAILABLE);
-        }
     }
 
-    private UploadJob loadExpiredJob(DirectUploadSession session, Instant now) {
-        if (!now.isBefore(session.getExpiresAt().plus(resultLifetime))) {
-            throw new BusinessException(ErrorCode.DIRECT_UPLOAD_EXPIRED);
-        }
-        UploadJob job = jobs
-            .getUploadJob(session.getId())
-            .orElseThrow(() -> new BusinessException(ErrorCode.DIRECT_UPLOAD_EXPIRED));
-        checkJobIdentity(session, job);
-        return job;
-    }
-
-    private void recordPrepared(
-        DirectUploadSession session,
-        UUID token,
-        UploadJob existing,
-        CreateMediaStorageResultDto snapshot
-    ) {
+    private void refreshForStorage(DirectUploadSession session, UUID token, CreateMediaStorageResultDto snapshot) {
         if (snapshot.getSizeBytes() != session.getSizeBytes()) {
             throw new BusinessException(ErrorCode.DIRECT_UPLOAD_SIZE_MISMATCH);
         }
@@ -267,40 +216,6 @@ public class DirectUploadService implements DirectUploadUseCase {
         if (!sessions.refresh(session.getId(), token, now, now.plus(completionLease))) {
             throw new BusinessException(ErrorCode.DIRECT_UPLOAD_IN_PROGRESS);
         }
-        if (existing != null) {
-            if (!Objects.equals(existing.getChecksumSha256(), snapshot.getChecksumSha256())) {
-                throw new BusinessException(ErrorCode.IDEMPOTENCY_CONFLICT);
-            }
-            return;
-        }
-        // 세션 키와 multipart의 멱등 키는 별개의 네임스페이스입니다.
-        prepareJob
-            .createUploadJob(
-                CreateUploadJobRequestDto
-                    .of(
-                        session.getId(),
-                        finalKey(session.getId()),
-                        session.getUploaderId(),
-                        USAGE,
-                        now,
-                        now,
-                        session.getFileName(),
-                        session.getContentType(),
-                        snapshot.getSizeBytes(),
-                        snapshot.getChecksumSha256()
-                    )
-            );
-    }
-
-    private boolean recoverOrAllowRestaging(UUID uploadId) {
-        var result = recovery.recoverUploadJob(uploadId);
-        if (result.getStatus() == Status.COMPLETED) {
-            return true;
-        }
-        if (result.getStatus() == Status.OBJECT_ABSENT) {
-            return false;
-        }
-        throw new BusinessException(ErrorCode.STORAGE_UNAVAILABLE, result.getFailure());
     }
 
     private DirectUploadSession ownedSession(UUID uploaderId, UUID uploadId) {
@@ -347,25 +262,8 @@ public class DirectUploadService implements DirectUploadUseCase {
         return false;
     }
 
-    private void checkJobIdentity(DirectUploadSession session, UploadJob job) {
-        if (!job.getUploaderId().equals(session.getUploaderId()) || job.getUsage() != USAGE
-            || !finalKey(session.getId()).equals(job.getObjectKey()) || !session.getFileName().equals(job.getFileName())
-            || !session.getContentType().equals(job.getContentType())
-            || !Objects.equals(session.getSizeBytes(), job.getFileSizeBytes())) {
-            throw new BusinessException(ErrorCode.STORAGE_UNAVAILABLE);
-        }
-    }
-
     private static boolean processing(DirectUploadSession session, Instant now) {
         return session.getLeaseUntil() != null && now.isBefore(session.getLeaseUntil());
-    }
-
-    private static boolean shouldCheckStoredObject(BusinessException error) {
-        return switch (error.getErrorCode()) {
-            case STORAGE_KEY_CONFLICT, STORAGE_CONCURRENT_CONFLICT, STORAGE_OUTCOME_UNKNOWN, STORED_CLEANUP_FAILED,
-                UPLOAD_JOB_COMMIT_OUTCOME_UNKNOWN -> true;
-            default -> false;
-        };
     }
 
     private static boolean isFileRejection(ErrorCode error) {

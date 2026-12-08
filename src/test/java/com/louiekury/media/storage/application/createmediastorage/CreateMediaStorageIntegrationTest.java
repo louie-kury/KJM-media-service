@@ -197,6 +197,31 @@ class CreateMediaStorageIntegrationTest {
     }
 
     @Test
+    @DisplayName("저장이 완료되고 임시 파일 삭제만 실패하면 발행에 사용할 저장 결과를 반환한다")
+    void returnsConfirmedStorageResultForPublicationWhenTemporaryCleanupFails() {
+        var temp = new TemporaryFiles();
+        temp.failDelete = true;
+        var writes = new AtomicInteger();
+        var service = new CreateMediaStorageService(
+            validator(),
+            (key, path, type, size, checksum) -> writes.incrementAndGet(),
+            temp,
+            temp,
+            temp
+        );
+        var command = CreateMediaStorageRequestDto
+            .of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key");
+
+        var stored = service.createMediaStorageForPublication(command, validated -> {
+            assertEquals(PNG.length, validated.getSizeBytes());
+        });
+
+        assertEquals("key", stored.getKey());
+        assertEquals(PNG.length, stored.getSizeBytes());
+        assertEquals(1, writes.get());
+    }
+
+    @Test
     @DisplayName("검증과 정리가 함께 실패하면 검증 실패를 보존한다")
     void preservesValidationFailureWhenCleanupAlsoFails() {
         var temp = new TemporaryFiles();

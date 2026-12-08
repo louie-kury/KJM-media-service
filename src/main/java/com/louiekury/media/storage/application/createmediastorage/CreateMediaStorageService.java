@@ -25,9 +25,13 @@ import java.util.Objects;
 import java.util.function.Consumer;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 @RequiredArgsConstructor
 public class CreateMediaStorageService implements CreateMediaStorageUseCase {
+    private static final Logger LOG = LoggerFactory.getLogger(CreateMediaStorageService.class);
+
     @NonNull
     private final CreateMediaValidationUseCase validator;
     @NonNull
@@ -44,6 +48,19 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
     public CreateMediaStorageResultDto createMediaStorage(CreateMediaStorageRequestDto command) {
         return createMediaStorage(command, validated -> {
         });
+    }
+
+    @Override
+    public CreateMediaStorageResultDto createMediaStorageForPublication(
+        CreateMediaStorageRequestDto command,
+        Consumer<CreateMediaStorageResultDto> beforePut
+    ) {
+        try {
+            return createMediaStorage(command, beforePut);
+        } catch (StoredCleanupException failure) {
+            LOG.warn("Temporary upload file cleanup failed after a successful PUT", failure);
+            return failure.getStorageResult();
+        }
     }
 
     /** 검사가 끝난 임시 파일을 전송합니다. beforePut이 실패하면 PUT을 건너뛰고 임시 파일을 정리합니다. */
