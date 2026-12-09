@@ -2,6 +2,8 @@ package com.louiekury.media.upload.adapter.out.mysql.repository;
 
 import com.louiekury.media.upload.adapter.out.mysql.entity.PublishedMediaJpaEntity;
 import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -21,6 +23,16 @@ public interface PublishedMediaJpaRepository extends JpaRepository<PublishedMedi
                 ('MEMBER_PROFILE', 'PET_PROFILE', 'POST_ATTACHMENT', 'HEALTH_ATTACHMENT', 'CONSULTATION_ATTACHMENT')
             """, nativeQuery = true)
     Optional<PublishedMediaAccessRow> findAccessRow(@Param("uuid") String uuid);
+
+    @Query(value = """
+            SELECT a.target_uuid AS targetUuid, m.uuid AS mediaId, a.id AS sortOrder
+            FROM media_attachment a
+            JOIN media m ON m.id = a.media_id
+            WHERE a.target_type = 'POST' AND a.target_uuid IN (:postIds)
+                AND m.deleted_at IS NULL
+            ORDER BY a.id
+            """, nativeQuery = true)
+    List<PostAttachmentRow> findPostAttachments(@Param("postIds") Collection<String> postIds);
 
     @Query(value = "SELECT id FROM media WHERE uuid = :uuid FOR UPDATE", nativeQuery = true)
     Optional<Long> lockMediaId(@Param("uuid") String uuid);
