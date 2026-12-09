@@ -13,6 +13,7 @@ services:
       AWS_S3_PREFIX: "${AWS_S3_PREFIX:-}"
       MEDIA_INTERNAL_TOKEN_SECRET: "${MEDIA_INTERNAL_TOKEN_SECRET:-}"
       EUREKA_SERVER_URL: "${EUREKA_SERVER_URL:-http://eureka:8761/eureka/}"
+      MEDIA_DIRECT_UPLOAD_ENABLED: "${MEDIA_DIRECT_UPLOAD_ENABLED:-false}"
       MEDIA_EUREKA_ENABLED: "${MEDIA_EUREKA_ENABLED:-true}"
     networks: [app]
 networks:
