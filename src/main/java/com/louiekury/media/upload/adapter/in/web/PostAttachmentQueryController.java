@@ -4,6 +4,7 @@ import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.global.adapter.in.web.security.GatewayIdentityFilter;
 import com.louiekury.media.upload.adapter.in.web.response.ApiResponse;
+import com.louiekury.media.upload.adapter.in.web.vo.PostAttachmentItemVo;
 import com.louiekury.media.upload.adapter.out.mysql.repository.PostAttachmentRow;
 import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaJpaRepository;
 import java.util.List;
@@ -23,7 +24,7 @@ public class PostAttachmentQueryController {
     }
 
     @GetMapping("/attachments")
-    public ApiResponse<List<PostAttachmentItem>> list(
+    public ApiResponse<List<PostAttachmentItemVo>> list(
         @RequestParam String targetType,
         @RequestParam String targetUuid
     ) {
@@ -39,7 +40,7 @@ public class PostAttachmentQueryController {
         if (postIds.isEmpty() || postIds.size() > 50 || postIds.stream().anyMatch(id -> !isUuid(id))) {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT);
         }
-        List<PostAttachmentItem> items = media
+        List<PostAttachmentItemVo> items = media
             .findPostAttachments(postIds)
             .stream()
             .map(PostAttachmentQueryController::item)
@@ -47,8 +48,8 @@ public class PostAttachmentQueryController {
         return ApiResponse.of(items);
     }
 
-    private static PostAttachmentItem item(PostAttachmentRow row) {
-        return new PostAttachmentItem(row.getTargetUuid(), row.getMediaId(), row.getSortOrder());
+    private static PostAttachmentItemVo item(PostAttachmentRow row) {
+        return new PostAttachmentItemVo(row.getTargetUuid(), row.getMediaId(), row.getSortOrder());
     }
 
     private static boolean isUuid(String value) {
@@ -57,8 +58,5 @@ public class PostAttachmentQueryController {
         } catch (IllegalArgumentException malformed) {
             return false;
         }
-    }
-
-    public record PostAttachmentItem(String targetUuid, String mediaId, long sortOrder) {
     }
 }
