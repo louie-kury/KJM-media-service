@@ -19,6 +19,7 @@ spring:
       max-request-size: 101000000B
 
 media:
+  board-base-url: ${BOARD_SERVICE_URL:http://board-service:8080}
   web:
     gateway-base-url: ${MEDIA_GATEWAY_BASE_URL:http://localhost:8080}
   security:

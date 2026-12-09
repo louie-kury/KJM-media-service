@@ -40,6 +40,7 @@ jobs:
           EUREKA_SERVER_URL: ${{ vars.EUREKA_SERVER_URL || secrets.EUREKA_SERVER_URL }}
           MEDIA_DIRECT_UPLOAD_ENABLED: ${{ vars.MEDIA_DIRECT_UPLOAD_ENABLED || 'false' }}
           MEDIA_EUREKA_ENABLED: ${{ vars.MEDIA_EUREKA_ENABLED || secrets.MEDIA_EUREKA_ENABLED }}
+          BOARD_SERVICE_URL: ${{ vars.BOARD_SERVICE_URL || 'http://board-service:8080' }}
         run: |
           $ErrorActionPreference = 'Stop'
           docker compose -f deploy/service.yml up -d --no-deps --pull always --wait media-service

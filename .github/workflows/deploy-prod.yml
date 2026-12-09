@@ -36,6 +36,7 @@ jobs:
           MEDIA_INTERNAL_TOKEN_SECRET: ${{ vars.MEDIA_INTERNAL_TOKEN_SECRET || secrets.MEDIA_INTERNAL_TOKEN_SECRET }}
           EUREKA_SERVER_URL: ${{ vars.EUREKA_SERVER_URL || secrets.EUREKA_SERVER_URL }}
           MEDIA_EUREKA_ENABLED: ${{ vars.MEDIA_EUREKA_ENABLED || secrets.MEDIA_EUREKA_ENABLED }}
+          BOARD_SERVICE_URL: ${{ vars.BOARD_SERVICE_URL || 'http://board-service:8080' }}
         run: |
           set -euo pipefail
           : "${EC2_HOST:?}" "${KNOWN_HOSTS:?}"
