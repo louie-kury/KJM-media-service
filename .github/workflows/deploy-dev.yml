@@ -23,7 +23,7 @@ jobs:
         env:
           DEPLOY_IMAGE: ${{ vars.IMAGE_REPOSITORY || format('{0}/media', secrets.DOCKER_USERNAME) }}:${{ vars.IMAGE_TAG || 'latest' }}
           COMPOSE_PROJECT_NAME: ${{ vars.COMPOSE_PROJECT_NAME || 'deploy-service' }}
-          DOCKER_NETWORK: ${{ vars.DOCKER_NETWORK || 'louiekury-network' }}
+          DOCKER_NETWORK: ${{ vars.DOCKER_NETWORK || 'pawintalk-network' }}
           AUTH_KEYS_DIR: ${{ vars.AUTH_KEYS_DIR || 'C:/ProgramData/KJH/Auth/keys' }}
           SPRING_PROFILES_ACTIVE: ${{ vars.SPRING_PROFILES_ACTIVE || secrets.SPRING_PROFILES_ACTIVE }}
           MYSQL_PORT: ${{ vars.MYSQL_PORT || secrets.MYSQL_PORT }}
