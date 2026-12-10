@@ -18,6 +18,8 @@ services:
       EUREKA_SERVER_URL: "${EUREKA_SERVER_URL:-http://eureka:8761/eureka/}"
       MEDIA_DIRECT_UPLOAD_ENABLED: "${MEDIA_DIRECT_UPLOAD_ENABLED:-false}"
       MEDIA_EUREKA_ENABLED: "${MEDIA_EUREKA_ENABLED:-true}"
+      EUREKA_INSTANCE_HOSTNAME: "${EUREKA_INSTANCE_HOSTNAME:-media-service}"
+      EUREKA_INSTANCE_PREFER_IP_ADDRESS: "false"
       BOARD_SERVICE_URL: "${BOARD_SERVICE_URL:-http://board-service:8080}"
     networks: [app]
 networks:
