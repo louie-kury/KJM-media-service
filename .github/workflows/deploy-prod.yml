@@ -5,37 +5,64 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: compose-deploy-prod
+  group: deploy-prod-media-service
   cancel-in-progress: false
 jobs:
   deploy:
     if: github.ref_name == 'main'
     runs-on: ubuntu-latest
+    environment: prod
     steps:
-      - name: Compose 서비스 갱신
+      - uses: actions/checkout@v4
+      - name: 운영 서버에 배포
         shell: bash
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           EC2_USER: ${{ vars.EC2_USER || 'ubuntu' }}
           SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
-          COMPOSE_DIR: ${{ vars.PROD_COMPOSE_DIR }}
-          COMPOSE_SERVICE: ${{ vars.COMPOSE_SERVICE || 'media-service' }}
-          DEPLOY_IMAGE: ${{ vars.IMAGE_REPOSITORY || format('{0}/media', secrets.DOCKER_USERNAME) }}:latest
+          DEPLOY_IMAGE: ${{ vars.IMAGE_REPOSITORY || format('{0}/media', secrets.DOCKER_USERNAME) }}:${{ vars.IMAGE_TAG || 'latest' }}
+          COMPOSE_PROJECT_NAME: ${{ vars.COMPOSE_PROJECT_NAME || 'deploy-service' }}
+          DOCKER_NETWORK: ${{ vars.DOCKER_NETWORK || 'louiekury-network' }}
+          AUTH_KEYS_DIR: ${{ vars.AUTH_KEYS_DIR }}
+          SPRING_PROFILES_ACTIVE: ${{ vars.SPRING_PROFILES_ACTIVE || secrets.SPRING_PROFILES_ACTIVE }}
+          MYSQL_PORT: ${{ vars.MYSQL_PORT || secrets.MYSQL_PORT }}
+          DATA_SERVER_HOST: ${{ vars.DATA_SERVER_HOST || secrets.DATA_SERVER_HOST }}
+          REMOTE_DB_USER: ${{ vars.REMOTE_DB_USER || secrets.REMOTE_DB_USER }}
+          REMOTE_DB_PASSWORD: ${{ vars.REMOTE_DB_PASSWORD || secrets.REMOTE_DB_PASSWORD }}
+          AWS_REGION: ${{ vars.AWS_REGION || secrets.AWS_REGION }}
+          AWS_S3_BUCKET: ${{ vars.AWS_S3_BUCKET || secrets.AWS_S3_BUCKET }}
+          AWS_S3_PREFIX: ${{ vars.AWS_S3_PREFIX || secrets.AWS_S3_PREFIX }}
+          MEDIA_INTERNAL_TOKEN_SECRET: ${{ vars.MEDIA_INTERNAL_TOKEN_SECRET || secrets.MEDIA_INTERNAL_TOKEN_SECRET }}
+          EUREKA_SERVER_URL: ${{ vars.EUREKA_SERVER_URL || secrets.EUREKA_SERVER_URL }}
+          MEDIA_EUREKA_ENABLED: ${{ vars.MEDIA_EUREKA_ENABLED || secrets.MEDIA_EUREKA_ENABLED }}
+          BOARD_SERVICE_URL: ${{ vars.BOARD_SERVICE_URL || 'http://board-service:8080' }}
         run: |
           set -euo pipefail
-          : "${EC2_HOST:?}" "${COMPOSE_DIR:?}" "${KNOWN_HOSTS:?}"
+          : "${EC2_HOST:?}" "${KNOWN_HOSTS:?}"
           install -d -m 700 ~/.ssh
           umask 077
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-          printf -v remote_args '%q ' "$COMPOSE_DIR" "$COMPOSE_SERVICE" "$DEPLOY_IMAGE"
-          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/id_deploy \
-            "$EC2_USER@$EC2_HOST" "bash -se -- $remote_args" <<'REMOTE'
+          ssh_base=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/id_deploy)
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          umask 077
+          : > "$work/actions.env"
+          names="DEPLOY_IMAGE COMPOSE_PROJECT_NAME DOCKER_NETWORK AUTH_KEYS_DIR $(grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*' deploy/service.yml | sed 's/\${//' | sort -u)"
+          for name in $names; do
+            value="${!name-}"
+            if [[ -n "$value" ]]; then
+              printf '%s=%s\n' "$name" "$value" >> "$work/actions.env"
+            fi
+          done
+          remote=$("${ssh_base[@]}" "$EC2_USER@$EC2_HOST" mktemp -d)
+          scp -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/id_deploy \
+            deploy/service.yml "$work/actions.env" "$EC2_USER@$EC2_HOST:$remote/"
+          "${ssh_base[@]}" "$EC2_USER@$EC2_HOST" "bash -se -- $(printf '%q ' "$remote" "media-service")" <<'REMOTE'
           set -euo pipefail
-          cd "$1"
-          service="$2"
-          image="$3"
-          printf 'services:\n  %s:\n    image: %s\n' "$service" "$image" |
-            docker compose -f docker-compose.yml -f - up -d --no-deps --pull always --wait "$service"
+          remote=$1
+          service=$2
+          docker compose --env-file "$remote/actions.env" -f "$remote/service.yml" up -d --no-deps --pull always --wait "$service"
+          rm -rf "$remote"
           REMOTE

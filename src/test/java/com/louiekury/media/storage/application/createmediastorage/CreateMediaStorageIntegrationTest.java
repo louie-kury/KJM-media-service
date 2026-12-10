@@ -7,6 +7,7 @@ import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.StoredCleanupException;
+import com.louiekury.media.storage.application.port.in.dto.CreateMediaStorageRequestDto;
 import com.louiekury.media.storage.application.port.out.CreateTemporaryMediaFilePort;
 import com.louiekury.media.storage.application.port.out.DeleteTemporaryMediaFilePort;
 import com.louiekury.media.storage.application.port.out.GetTemporaryMediaFileOutputPort;
@@ -56,7 +57,7 @@ class CreateMediaStorageIntegrationTest {
             BusinessException.class,
             () -> service
                 .createMediaStorage(
-                    CreateMediaStorageCommand.of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), " ")
+                    CreateMediaStorageRequestDto.of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), " ")
                 )
         );
         assertEquals(ErrorCode.INVALID_UPLOAD_INPUT, failure.getErrorCode());
@@ -78,7 +79,7 @@ class CreateMediaStorageIntegrationTest {
                 throw new UncheckedIOException(e);
             }
         }, temp, temp, temp);
-        var command = CreateMediaStorageCommand
+        var command = CreateMediaStorageRequestDto
             .of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "fresh-key");
         var result = service.createMediaStorage(command, validated -> {
             assertTrue(temp.outputClosed);
@@ -108,7 +109,7 @@ class CreateMediaStorageIntegrationTest {
                 MediaValidationException.class,
                 () -> service
                     .createMediaStorage(
-                        CreateMediaStorageCommand
+                        CreateMediaStorageRequestDto
                             .of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(bytes), "key")
                     )
             );
@@ -139,7 +140,7 @@ class CreateMediaStorageIntegrationTest {
                 fail("호출자가 입력을 닫습니다");
             }
         };
-        var command = CreateMediaStorageCommand.of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input, "key");
+        var command = CreateMediaStorageRequestDto.of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input, "key");
 
         var error = assertThrows(
             MediaValidationException.class,
@@ -166,7 +167,7 @@ class CreateMediaStorageIntegrationTest {
                 StorageException.class,
                 () -> service
                     .createMediaStorage(
-                        CreateMediaStorageCommand
+                        CreateMediaStorageRequestDto
                             .of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key")
                     )
             );
@@ -188,11 +189,36 @@ class CreateMediaStorageIntegrationTest {
             StoredCleanupException.class,
             () -> service
                 .createMediaStorage(
-                    CreateMediaStorageCommand.of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key")
+                    CreateMediaStorageRequestDto.of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key")
                 )
         );
         assertEquals("key", error.getStorageResult().getKey());
         assertEquals(PNG.length, error.getStorageResult().getSizeBytes());
+    }
+
+    @Test
+    @DisplayName("저장이 완료되고 임시 파일 삭제만 실패하면 발행에 사용할 저장 결과를 반환한다")
+    void returnsConfirmedStorageResultForPublicationWhenTemporaryCleanupFails() {
+        var temp = new TemporaryFiles();
+        temp.failDelete = true;
+        var writes = new AtomicInteger();
+        var service = new CreateMediaStorageService(
+            validator(),
+            (key, path, type, size, checksum) -> writes.incrementAndGet(),
+            temp,
+            temp,
+            temp
+        );
+        var command = CreateMediaStorageRequestDto
+            .of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key");
+
+        var stored = service.createMediaStorageForPublication(command, validated -> {
+            assertEquals(PNG.length, validated.getSizeBytes());
+        });
+
+        assertEquals("key", stored.getKey());
+        assertEquals(PNG.length, stored.getSizeBytes());
+        assertEquals(1, writes.get());
     }
 
     @Test
@@ -211,7 +237,7 @@ class CreateMediaStorageIntegrationTest {
             MediaValidationException.class,
             () -> service
                 .createMediaStorage(
-                    CreateMediaStorageCommand
+                    CreateMediaStorageRequestDto
                         .of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(new byte[0]), "key")
                 )
         );
@@ -234,7 +260,7 @@ class CreateMediaStorageIntegrationTest {
             BusinessException.class,
             () -> service
                 .createMediaStorage(
-                    CreateMediaStorageCommand.of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key")
+                    CreateMediaStorageRequestDto.of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key")
                 )
         );
         assertEquals(ErrorCode.TEMPORARY_FILE_ERROR, error.getErrorCode());
@@ -259,7 +285,7 @@ class CreateMediaStorageIntegrationTest {
                 BusinessException.class,
                 () -> service
                     .createMediaStorage(
-                        CreateMediaStorageCommand
+                        CreateMediaStorageRequestDto
                             .of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key")
                     )
             );
@@ -289,7 +315,7 @@ class CreateMediaStorageIntegrationTest {
             if (extra == 0) {
                 service
                     .createMediaStorage(
-                        CreateMediaStorageCommand
+                        CreateMediaStorageRequestDto
                             .of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(image), "key")
                     );
             } else {
@@ -297,7 +323,7 @@ class CreateMediaStorageIntegrationTest {
                     MediaValidationException.class,
                     () -> service
                         .createMediaStorage(
-                            CreateMediaStorageCommand
+                            CreateMediaStorageRequestDto
                                 .of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(image), "key")
                         )
                 );

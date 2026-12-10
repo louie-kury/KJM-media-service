@@ -2,6 +2,7 @@ package com.louiekury.media.global.config;
 
 import com.louiekury.media.global.adapter.in.web.security.GatewayIdentityFilter;
 import com.louiekury.media.global.adapter.in.web.security.GatewayIdentityVerifier;
+import com.louiekury.media.global.adapter.in.web.security.GatewayPostAttachmentFilter;
 import jakarta.servlet.DispatcherType;
 import java.time.Clock;
 import org.springframework.beans.factory.annotation.Value;
@@ -16,11 +17,22 @@ import org.springframework.core.Ordered;
 class GatewayIdentityConfiguration {
     @Bean
     FilterRegistrationBean<GatewayIdentityFilter> gatewayIdentityFilter(
-        @Value("${media.security.internal-token-secret:}") String encodedSecret
+        @Value("${media.security.internal-token-secret:}") String secret
     ) {
-        var verifier = new GatewayIdentityVerifier(encodedSecret, Clock.systemUTC());
+        var verifier = new GatewayIdentityVerifier(secret, Clock.systemUTC());
         var registration = new FilterRegistrationBean<>(new GatewayIdentityFilter(verifier));
         registration.addUrlPatterns(GatewayIdentityFilter.UPLOAD_PATH, GatewayIdentityFilter.UPLOAD_PATH + "/*");
+        registration.setDispatcherTypes(DispatcherType.REQUEST);
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 20);
+        return registration;
+    }
+
+    @Bean
+    FilterRegistrationBean<GatewayPostAttachmentFilter> gatewayPostAttachmentFilter(
+        @Value("${media.security.internal-token-secret:}") String secret
+    ) {
+        var registration = new FilterRegistrationBean<>(new GatewayPostAttachmentFilter(secret, Clock.systemUTC()));
+        registration.addUrlPatterns(GatewayPostAttachmentFilter.POSTS_PATH + "/*");
         registration.setDispatcherTypes(DispatcherType.REQUEST);
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 20);
         return registration;

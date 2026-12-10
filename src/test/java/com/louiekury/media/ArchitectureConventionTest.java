@@ -20,7 +20,7 @@ import com.louiekury.media.storage.application.fixture.PublicResult;
 import com.louiekury.media.storage.application.fixture.PublicUseCase;
 import com.louiekury.media.storage.application.port.out.GetMediaObjectMetadataPort;
 import com.louiekury.media.storage.domain.fixture.InternalDomain;
-import com.louiekury.media.upload.application.createpreparedupload.CreatePreparedUploadService;
+import com.louiekury.media.upload.application.service.command.CreatePreparedUploadService;
 import com.louiekury.media.upload.domain.UploadJob;
 import com.louiekury.media.upload.fixture.GenericContractConsumers;
 import com.louiekury.media.upload.fixture.InvalidAdapterDependency;
@@ -57,6 +57,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.slices;
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -118,6 +119,43 @@ class ArchitectureConventionTest {
     void outputPortsMustBeNamedAsPorts() {
         List<String> violations = portNameViolations(CLASSES);
         assertTrue(violations.isEmpty(), "출력 포트 이름 위반: " + violations);
+    }
+
+    @Test
+    @DisplayName("업로드 입력 포트와 서비스는 변경과 조회 패키지에 위치한다")
+    void uploadUseCasesAndServicesMustUseCommandOrQueryPackages() {
+        String application = ROOT + ".upload.application";
+        classes()
+            .that()
+            .resideInAPackage(application + "..")
+            .and()
+            .haveSimpleNameEndingWith("UseCase")
+            .should()
+            .resideInAnyPackage(application + ".port.in.command", application + ".port.in.query")
+            .check(CLASSES);
+        classes()
+            .that()
+            .resideInAPackage(application + "..")
+            .and()
+            .haveSimpleNameEndingWith("Service")
+            .should()
+            .resideInAnyPackage(application + ".service.command", application + ".service.query")
+            .check(CLASSES);
+    }
+
+    @Test
+    @DisplayName("업로드 영속성 구현은 MySQL 패키지에 위치한다")
+    void uploadPersistenceMustUseMySqlPackages() {
+        String adapters = ROOT + ".upload.adapter.out";
+        noClasses().should().resideInAPackage(adapters + ".persistence..").check(CLASSES);
+        classes()
+            .that()
+            .resideInAPackage(adapters + "..")
+            .and()
+            .areAnnotatedWith(jakarta.persistence.Entity.class)
+            .should()
+            .resideInAPackage(adapters + ".mysql.entity")
+            .check(CLASSES);
     }
 
     private static List<String> portNameViolations(JavaClasses candidates) {
