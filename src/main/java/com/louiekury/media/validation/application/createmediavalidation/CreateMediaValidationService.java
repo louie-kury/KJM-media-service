@@ -12,15 +12,18 @@ import com.louiekury.media.validation.domain.ValidationFailure;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Objects;
 import java.util.Optional;
-import lombok.NonNull;
-import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
 
 /** 성공 전 출력은 임시 데이터이며 호출자가 실패 시 폐기하고 스트림을 닫습니다. */
-@RequiredArgsConstructor
+@Service
 public class CreateMediaValidationService implements CreateMediaValidationUseCase {
-    @NonNull
     private final GetMediaContentTypePort detector;
+
+    public CreateMediaValidationService(GetMediaContentTypePort detector) {
+        this.detector = Objects.requireNonNull(detector);
+    }
 
     @Override
     public CreateMediaValidationResultDto createMediaValidation(CreateMediaValidationRequestDto command) {

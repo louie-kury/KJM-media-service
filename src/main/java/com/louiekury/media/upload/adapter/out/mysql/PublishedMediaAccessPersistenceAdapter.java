@@ -15,9 +15,11 @@ import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+@Component
 public class PublishedMediaAccessPersistenceAdapter implements MediaAccessStorePort {
     private final PublishedMediaJpaRepository repository;
     private final Clock clock;

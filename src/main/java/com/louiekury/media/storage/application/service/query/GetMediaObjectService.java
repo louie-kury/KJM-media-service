@@ -7,7 +7,9 @@ import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.port.in.query.GetMediaObjectUseCase;
 import com.louiekury.media.storage.application.port.out.GetMediaObjectPort;
 import java.io.InputStream;
+import org.springframework.stereotype.Service;
 
+@Service
 public class GetMediaObjectService implements GetMediaObjectUseCase {
     private final GetMediaObjectPort objects;
 

@@ -427,6 +427,7 @@ class CreatePreparedUploadServiceIntegrationTest {
                 puts++;
                 storage.createMediaObject(key, path, type, size, checksum);
             },
+            ignored -> Optional.empty(),
             temp,
             temp,
             temp

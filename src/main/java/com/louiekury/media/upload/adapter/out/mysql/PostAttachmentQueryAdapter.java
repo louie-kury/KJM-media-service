@@ -4,7 +4,9 @@ import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaJpa
 import com.louiekury.media.upload.application.port.in.dto.PostAttachmentResultDto;
 import com.louiekury.media.upload.application.port.out.FindPostAttachmentsPort;
 import java.util.List;
+import org.springframework.stereotype.Component;
 
+@Component
 public class PostAttachmentQueryAdapter implements FindPostAttachmentsPort {
     private final PublishedMediaJpaRepository repository;
 

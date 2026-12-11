@@ -20,7 +20,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import org.springframework.stereotype.Service;
 
+@Service
 public class GetPostAttachmentsService implements GetPostAttachmentsUseCase, AutoCloseable {
     private static final int PARALLEL_CHECKS = 10;
     private static final int MAX_QUEUED_CHECKS = 100;

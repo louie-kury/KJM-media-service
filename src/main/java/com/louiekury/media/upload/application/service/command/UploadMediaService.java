@@ -6,6 +6,7 @@ import com.louiekury.media.storage.application.createmediastorage.CreateMediaSto
 import com.louiekury.media.storage.application.port.in.dto.CreateMediaStorageRequestDto;
 import com.louiekury.media.storage.application.port.in.dto.CreateMediaStorageResultDto;
 import com.louiekury.media.upload.application.UploadJobValidator;
+import com.louiekury.media.upload.application.model.MediaKeyPrefix;
 import com.louiekury.media.upload.application.model.MultipartUploadResult;
 import com.louiekury.media.upload.application.port.in.command.UploadMediaUseCase;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
@@ -16,19 +17,21 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Objects;
+import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+@Service
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 public class UploadMediaService implements UploadMediaUseCase {
     private final CreateMediaStorageUseCase storage;
     private final PublishMediaPort media;
     private final String keyPrefix;
 
-    public UploadMediaService(CreateMediaStorageUseCase storage, PublishMediaPort media, String keyPrefix) {
+    public UploadMediaService(CreateMediaStorageUseCase storage, PublishMediaPort media, MediaKeyPrefix keyPrefix) {
         this.storage = storage;
         this.media = media;
-        this.keyPrefix = keyPrefix.isEmpty() ? "" : keyPrefix.replaceFirst("/+\\z", "") + "/";
+        this.keyPrefix = keyPrefix.getValue();
         UploadJobValidator.validateObjectKey(this.keyPrefix + "0".repeat(32));
     }
 

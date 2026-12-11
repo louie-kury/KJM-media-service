@@ -5,8 +5,10 @@ import com.louiekury.media.validation.application.port.out.GetMediaContentTypePo
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.Set;
+import org.springframework.stereotype.Component;
 
 /** 파일의 기본 식별 정보만 검사합니다. 파일 전체의 안전성은 보장하지 않습니다. */
+@Component
 public class MediaContentSignatureAdapter implements GetMediaContentTypePort {
     private static final Set<String> IMAGE_BRANDS = Set
         .of("heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1", "avif", "avis");

@@ -25,8 +25,10 @@ import java.util.UUID;
 import javax.sql.DataSource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+@Component
 public class PublishedMediaPersistenceAdapter implements PublishMediaPort, PublishDirectMediaPort {
     private final JdbcClient database;
     private final Clock clock;
