@@ -11,6 +11,7 @@ import com.louiekury.media.storage.application.StoredCleanupException;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageService;
 import com.louiekury.media.storage.application.port.out.CreateMediaObjectPort;
 import com.louiekury.media.upload.application.PreparedUploadException;
+import com.louiekury.media.upload.application.port.in.command.CompleteUploadJobUseCase;
 import com.louiekury.media.upload.application.port.in.command.CreatePreparedUploadUseCase;
 import com.louiekury.media.upload.application.port.in.command.CreateUploadJobUseCase;
 import com.louiekury.media.upload.application.port.in.dto.CreatePreparedUploadRequestDto;
@@ -41,6 +42,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.transaction.TransactionSystemException;
 
@@ -320,8 +322,7 @@ class CreatePreparedUploadServiceIntegrationTest {
 
     @DisplayName("객체 저장이 실패하면 작업 ID로 준비 기록 하나와 실패 원인을 확인할 수 있다")
     @ParameterizedTest
-    @EnumSource(value = StorageFailure.class, names = {"KEY_CONFLICT", "STORAGE_CONCURRENT_CONFLICT",
-            "STORAGE_REJECTED", "STORAGE_OUTCOME_UNKNOWN"})
+    @MethodSource("putFailures")
     void failedPutLeavesOneTraceablePreparedRecord(StorageFailure failure) {
         var sdkFailure = new RuntimeException("internal SDK details");
         var service = service((key, path, type, size, checksum) -> {
@@ -348,6 +349,16 @@ class CreatePreparedUploadServiceIntegrationTest {
         assertEquals(1, puts);
         assertTrue(jobs.completed.isEmpty());
         assertFalse(Files.exists(temporary));
+    }
+
+    private static List<StorageFailure> putFailures() {
+        return List
+            .of(
+                StorageFailure.KEY_CONFLICT,
+                StorageFailure.STORAGE_CONCURRENT_CONFLICT,
+                StorageFailure.STORAGE_REJECTED,
+                StorageFailure.STORAGE_OUTCOME_UNKNOWN
+            );
     }
 
     @Test
@@ -458,11 +469,12 @@ class CreatePreparedUploadServiceIntegrationTest {
         }
 
         PreparedUploadService(CreateMediaStorageService storage, Jobs jobs, String prefix) {
-            delegate = new CreatePreparedUploadService(storage, jobs, job -> {
+            CompleteUploadJobUseCase completion = job -> {
                 assertEquals(jobs.findById(job.getJobId()).orElseThrow(), job);
                 assertNull(jobs.completed.put(job.getJobId(), COMPLETED_AT));
                 return Optional.of(COMPLETED_AT);
-            }, prefix, java.time.Clock.systemUTC());
+            };
+            delegate = new CreatePreparedUploadService(storage, jobs, completion, prefix, java.time.Clock.systemUTC());
         }
 
         CreatePreparedUploadResultDto upload(
