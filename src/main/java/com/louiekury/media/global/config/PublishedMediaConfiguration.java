@@ -5,12 +5,15 @@ import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.storage.application.port.out.GetMediaObjectPort;
 import com.louiekury.media.storage.application.service.query.GetMediaObjectService;
 import com.louiekury.media.upload.adapter.out.board.BoardPostMediaAccessAdapter;
+import com.louiekury.media.upload.adapter.out.mysql.PostAttachmentQueryAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.PublishedMediaAccessPersistenceAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaJpaRepository;
+import com.louiekury.media.upload.application.port.out.FindPostAttachmentsPort;
 import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.service.command.AbandonMediaService;
 import com.louiekury.media.upload.application.service.command.AttachPostMediaService;
+import com.louiekury.media.upload.application.service.query.GetPostAttachmentsService;
 import com.louiekury.media.upload.application.service.query.GetPublishedMediaService;
 import java.time.Clock;
 import org.springframework.beans.factory.ObjectProvider;
@@ -30,6 +33,16 @@ public class PublishedMediaConfiguration {
     @Bean
     MediaAccessStorePort mediaAccessStore(PublishedMediaJpaRepository repository) {
         return new PublishedMediaAccessPersistenceAdapter(repository, Clock.systemUTC());
+    }
+
+    @Bean
+    FindPostAttachmentsPort postAttachments(PublishedMediaJpaRepository repository) {
+        return new PostAttachmentQueryAdapter(repository);
+    }
+
+    @Bean
+    GetPostAttachmentsService getPostAttachmentsService(FindPostAttachmentsPort media, GetPostMediaAccessPort posts) {
+        return new GetPostAttachmentsService(media, posts);
     }
 
     @Bean

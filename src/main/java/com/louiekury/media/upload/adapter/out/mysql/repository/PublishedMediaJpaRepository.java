@@ -29,7 +29,8 @@ public interface PublishedMediaJpaRepository extends JpaRepository<PublishedMedi
             FROM media_attachment a
             JOIN media m ON m.id = a.media_id
             WHERE a.target_type = 'POST' AND a.target_uuid IN (:postIds)
-                AND m.deleted_at IS NULL
+                AND m.deleted_at IS NULL AND m.abandoned_at IS NULL
+                AND CAST(m.media_usage AS BINARY) = 'POST_ATTACHMENT'
             ORDER BY a.id
             """, nativeQuery = true)
     List<PostAttachmentRow> findPostAttachments(@Param("postIds") Collection<String> postIds);
