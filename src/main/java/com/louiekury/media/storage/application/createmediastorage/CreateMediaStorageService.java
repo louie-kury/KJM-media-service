@@ -25,45 +25,36 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.function.Consumer;
-import lombok.NonNull;
-import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
 
-@RequiredArgsConstructor
+@Service
 public class CreateMediaStorageService implements CreateMediaStorageUseCase {
     private static final Logger LOG = LoggerFactory.getLogger(CreateMediaStorageService.class);
 
-    @NonNull
     private final CreateMediaValidationUseCase validator;
-    @NonNull
     private final CreateMediaObjectPort storage;
-    @NonNull
     private final GetMediaObjectMetadataPort metadata;
-    @NonNull
     private final CreateTemporaryMediaFilePort createTemporaryFile;
-    @NonNull
     private final GetTemporaryMediaFileOutputPort getTemporaryFileOutput;
-    @NonNull
     private final DeleteTemporaryMediaFilePort deleteTemporaryFile;
 
     public CreateMediaStorageService(
         CreateMediaValidationUseCase validator,
         CreateMediaObjectPort storage,
+        GetMediaObjectMetadataPort metadata,
         CreateTemporaryMediaFilePort createTemporaryFile,
         GetTemporaryMediaFileOutputPort getTemporaryFileOutput,
         DeleteTemporaryMediaFilePort deleteTemporaryFile
     ) {
-        this(
-            validator,
-            storage,
-            key -> Optional.empty(),
-            createTemporaryFile,
-            getTemporaryFileOutput,
-            deleteTemporaryFile
-        );
+        this.validator = Objects.requireNonNull(validator);
+        this.storage = Objects.requireNonNull(storage);
+        this.metadata = Objects.requireNonNull(metadata);
+        this.createTemporaryFile = Objects.requireNonNull(createTemporaryFile);
+        this.getTemporaryFileOutput = Objects.requireNonNull(getTemporaryFileOutput);
+        this.deleteTemporaryFile = Objects.requireNonNull(deleteTemporaryFile);
     }
 
     /** 입력 스트림은 호출자가 닫습니다. */

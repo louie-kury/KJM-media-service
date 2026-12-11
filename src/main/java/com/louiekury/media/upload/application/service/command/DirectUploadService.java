@@ -10,6 +10,7 @@ import com.louiekury.media.storage.application.port.in.dto.CreateMediaStorageRes
 import com.louiekury.media.storage.application.port.in.query.GetMediaObjectUseCase;
 import com.louiekury.media.upload.application.UploadJobValidator;
 import com.louiekury.media.upload.application.model.DirectUploadSession;
+import com.louiekury.media.upload.application.model.MediaKeyPrefix;
 import com.louiekury.media.upload.application.port.in.command.DirectUploadUseCase;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartResultDto;
@@ -53,7 +54,7 @@ public class DirectUploadService implements DirectUploadUseCase {
         CreateMediaStorageUseCase storage,
         PublishDirectMediaPort media,
         Clock clock,
-        String keyPrefix,
+        MediaKeyPrefix keyPrefix,
         Duration urlLifetime,
         Duration sessionLifetime,
         Duration completionLease,
@@ -65,7 +66,7 @@ public class DirectUploadService implements DirectUploadUseCase {
         this.storage = storage;
         this.media = media;
         this.clock = clock;
-        this.keyPrefix = keyPrefix.isEmpty() ? "" : keyPrefix.replaceFirst("/+\\z", "") + "/";
+        this.keyPrefix = keyPrefix.getValue();
         this.urlLifetime = positiveSeconds(urlLifetime);
         this.sessionLifetime = positiveSeconds(sessionLifetime);
         this.completionLease = positiveSeconds(completionLease);

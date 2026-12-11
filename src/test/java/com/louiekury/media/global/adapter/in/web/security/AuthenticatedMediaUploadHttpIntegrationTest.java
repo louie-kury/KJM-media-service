@@ -63,6 +63,7 @@ import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.beans.factory.support.RootBeanDefinition;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.dao.DataIntegrityViolationException;
 import tools.jackson.databind.json.JsonMapper;
@@ -72,6 +73,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -256,7 +258,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         primary(registry, CreateMediaStorageUseCase.class, () -> {
             var files = new LocalTemporaryMediaFileAdapter();
             var validation = new CreateMediaValidationService(new MediaContentSignatureAdapter());
-            return new CreateMediaStorageService(validation, store, files, files, files);
+            return new CreateMediaStorageService(validation, store, key -> Optional.empty(), files, files, files);
         });
         primary(registry, PublishDirectMediaPort.class, () -> new PublishDirectMediaPort() {
             @Override
@@ -468,6 +470,36 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
             .of(MEDIA_ID, "photo.png", "image/png", PNG.length, usage, Instant.parse("2026-12-01T00:00:00Z"));
         ENTRY
             .set(new MediaAccessEntry(data, ACCOUNT_ID, "post-image", linked ? "POST" : null, linked ? POST_ID : null));
+    }
+
+    @Test
+    @DisplayName("직접 업로드 대역은 기본 구현을 대체하고 인증 필터는 각각 한 번만 등록된다")
+    void registersOverridesAndAuthenticationFiltersOnce() {
+        assertEquals(1, context.getBeansOfType(DirectUploadSessionPort.class).size());
+        assertSame(DIRECT_SESSIONS, context.getBean(DirectUploadSessionPort.class));
+        assertEquals(1, context.getBeansOfType(PresignDirectUploadPort.class).size());
+        var filters = context.getBeansOfType(FilterRegistrationBean.class).values();
+        assertEquals(1, filters.stream().filter(it -> it.getFilter() instanceof GatewayIdentityFilter).count());
+        assertEquals(1, filters.stream().filter(it -> it.getFilter() instanceof GatewayPostAttachmentFilter).count());
+    }
+
+    @Test
+    @DisplayName("신규 접수가 중지되면 인증된 직접 업로드 시작도 서명 없이 503으로 거절한다")
+    void rejectsNewRequestsWhenAcceptanceIsPaused() throws Exception {
+        try (var server = openMediaHttpServer(
+            "--media.direct-upload.accept-new=false",
+            "--media.security.internal-token-secret=" + GatewayTestToken.TEST_SECRET
+        )) {
+            var request = directUploadRequest("paused-upload", PNG.length);
+            request.uri(serverUri(server).resolve("/api/media/uploads"));
+            var result = send(authenticated(request));
+            assertEquals(503, result.statusCode());
+            assertEquals(
+                "STORAGE_UNAVAILABLE",
+                JsonMapper.builder().build().readTree(result.body()).path("code").asString()
+            );
+            assertNull(CANDIDATE_KEY.get());
+        }
     }
 
     @Test

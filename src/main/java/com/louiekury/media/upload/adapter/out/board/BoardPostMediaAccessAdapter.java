@@ -9,12 +9,17 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
 
+@Component
 public class BoardPostMediaAccessAdapter implements GetPostMediaAccessPort {
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
     private final String boardBaseUrl;
 
-    public BoardPostMediaAccessAdapter(String boardBaseUrl) {
+    public BoardPostMediaAccessAdapter(
+        @Value("${media.board-base-url:http://board-service:8080}") String boardBaseUrl
+    ) {
         this.boardBaseUrl = boardBaseUrl == null ? "" : boardBaseUrl.replaceAll("/+$", "");
     }
 

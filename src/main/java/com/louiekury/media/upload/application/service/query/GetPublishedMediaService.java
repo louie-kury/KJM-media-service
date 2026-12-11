@@ -9,7 +9,9 @@ import com.louiekury.media.upload.application.port.in.query.GetPublishedMediaUse
 import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import java.util.UUID;
+import org.springframework.stereotype.Service;
 
+@Service
 public class GetPublishedMediaService implements GetPublishedMediaUseCase {
     private final MediaAccessStorePort media;
     private final GetPostMediaAccessPort posts;

@@ -8,6 +8,7 @@ import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.StoredCleanupException;
 import com.louiekury.media.storage.application.port.in.dto.CreateMediaStorageRequestDto;
+import com.louiekury.media.storage.application.port.out.CreateMediaObjectPort;
 import com.louiekury.media.storage.application.port.out.CreateTemporaryMediaFilePort;
 import com.louiekury.media.storage.application.port.out.DeleteTemporaryMediaFilePort;
 import com.louiekury.media.storage.application.port.out.GetTemporaryMediaFileOutputPort;
@@ -23,6 +24,7 @@ import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -46,13 +48,7 @@ class CreateMediaStorageIntegrationTest {
     @DisplayName("저장 키가 비어 있으면 임시 파일을 만들기 전에 입력 오류를 반환한다")
     void rejectsMissingStorageKeyBeforeStaging() {
         var temp = new TemporaryFiles();
-        var service = new CreateMediaStorageService(
-            validator(),
-            (k, p, t, n, checksum) -> fail("unexpected PUT"),
-            temp,
-            temp,
-            temp
-        );
+        var service = storageService(temp, (k, p, t, n, checksum) -> fail("unexpected PUT"));
         var failure = assertThrows(
             BusinessException.class,
             () -> service
@@ -68,7 +64,7 @@ class CreateMediaStorageIntegrationTest {
     @DisplayName("검증된 파일만 저장하고 임시 파일을 삭제한다")
     void storesOnlyAfterValidationAndCleansTemporaryFile() {
         var temp = new TemporaryFiles();
-        var service = new CreateMediaStorageService(validator(), (key, path, type, size, checksum) -> {
+        var service = storageService(temp, (key, path, type, size, checksum) -> {
             assertTrue(temp.outputClosed);
             assertEquals("fresh-key", key);
             assertEquals(MediaType.PNG, type);
@@ -78,7 +74,7 @@ class CreateMediaStorageIntegrationTest {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-        }, temp, temp, temp);
+        });
         var command = CreateMediaStorageRequestDto
             .of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "fresh-key");
         var result = service.createMediaStorage(command, validated -> {
@@ -98,13 +94,7 @@ class CreateMediaStorageIntegrationTest {
         for (byte[] bytes : new byte[][]{new byte[0], {1, 2, 3}}) {
             var temp = new TemporaryFiles();
             var calls = new AtomicInteger();
-            var service = new CreateMediaStorageService(
-                validator(),
-                (k, p, t, s, checksum) -> calls.incrementAndGet(),
-                temp,
-                temp,
-                temp
-            );
+            var service = storageService(temp, (k, p, t, s, checksum) -> calls.incrementAndGet());
             assertThrows(
                 MediaValidationException.class,
                 () -> service
@@ -122,13 +112,7 @@ class CreateMediaStorageIntegrationTest {
     @DisplayName("입력 읽기가 실패하면 임시 출력을 닫고 파일을 삭제하며 호출자의 입력은 열어 둔다")
     void readFailureClosesStagedOutputAndDeletesFile() {
         var temp = new TemporaryFiles();
-        var service = new CreateMediaStorageService(
-            validator(),
-            (k, p, t, s, checksum) -> fail("unexpected PUT"),
-            temp,
-            temp,
-            temp
-        );
+        var service = storageService(temp, (k, p, t, s, checksum) -> fail("unexpected PUT"));
         var input = new InputStream() {
             @Override
             public int read() throws IOException {
@@ -159,10 +143,10 @@ class CreateMediaStorageIntegrationTest {
                 StorageFailure.STORAGE_OUTCOME_UNKNOWN}) {
             var temp = new TemporaryFiles();
             var calls = new AtomicInteger();
-            var service = new CreateMediaStorageService(validator(), (k, p, t, s, checksum) -> {
+            var service = storageService(temp, (k, p, t, s, checksum) -> {
                 calls.incrementAndGet();
                 throw new StorageException(failure, k);
-            }, temp, temp, temp);
+            });
             var error = assertThrows(
                 StorageException.class,
                 () -> service
@@ -183,8 +167,8 @@ class CreateMediaStorageIntegrationTest {
     void reportsStoredResultWhenCleanupFails() {
         var temp = new TemporaryFiles();
         temp.failDelete = true;
-        var service = new CreateMediaStorageService(validator(), (k, p, t, s, checksum) -> {
-        }, temp, temp, temp);
+        var service = storageService(temp, (k, p, t, s, checksum) -> {
+        });
         var error = assertThrows(
             StoredCleanupException.class,
             () -> service
@@ -202,13 +186,7 @@ class CreateMediaStorageIntegrationTest {
         var temp = new TemporaryFiles();
         temp.failDelete = true;
         var writes = new AtomicInteger();
-        var service = new CreateMediaStorageService(
-            validator(),
-            (key, path, type, size, checksum) -> writes.incrementAndGet(),
-            temp,
-            temp,
-            temp
-        );
+        var service = storageService(temp, (key, path, type, size, checksum) -> writes.incrementAndGet());
         var command = CreateMediaStorageRequestDto
             .of(MediaUsage.POST_ATTACHMENT, "a.png", "image/png", input(PNG), "key");
 
@@ -226,13 +204,7 @@ class CreateMediaStorageIntegrationTest {
     void preservesValidationFailureWhenCleanupAlsoFails() {
         var temp = new TemporaryFiles();
         temp.failDelete = true;
-        var service = new CreateMediaStorageService(
-            validator(),
-            (k, p, t, s, checksum) -> fail("unexpected PUT"),
-            temp,
-            temp,
-            temp
-        );
+        var service = storageService(temp, (k, p, t, s, checksum) -> fail("unexpected PUT"));
         var error = assertThrows(
             MediaValidationException.class,
             () -> service
@@ -249,13 +221,7 @@ class CreateMediaStorageIntegrationTest {
     void closeFailurePreventsStorageAndStillCleansUp() {
         var temp = new TemporaryFiles();
         temp.failClose = true;
-        var service = new CreateMediaStorageService(
-            validator(),
-            (k, p, t, s, checksum) -> fail("unexpected PUT"),
-            temp,
-            temp,
-            temp
-        );
+        var service = storageService(temp, (k, p, t, s, checksum) -> fail("unexpected PUT"));
         var error = assertThrows(
             BusinessException.class,
             () -> service
@@ -274,13 +240,7 @@ class CreateMediaStorageIntegrationTest {
         for (String phase : new String[]{"create", "open", "write"}) {
             var temp = new TemporaryFiles();
             temp.failPhase = phase;
-            var service = new CreateMediaStorageService(
-                validator(),
-                (k, p, t, s, checksum) -> fail("unexpected PUT"),
-                temp,
-                temp,
-                temp
-            );
+            var service = storageService(temp, (k, p, t, s, checksum) -> fail("unexpected PUT"));
             var error = assertThrows(
                 BusinessException.class,
                 () -> service
@@ -306,10 +266,10 @@ class CreateMediaStorageIntegrationTest {
         for (int extra : new int[]{0, 1}) {
             var temp = new TemporaryFiles();
             var calls = new AtomicInteger();
-            var service = new CreateMediaStorageService(validator(), (k, p, t, s, checksum) -> {
+            var service = storageService(temp, (k, p, t, s, checksum) -> {
                 calls.incrementAndGet();
                 assertEquals(10_000_000, s);
-            }, temp, temp, temp);
+            });
             byte[] image = new byte[10_000_000 + extra];
             System.arraycopy(PNG, 0, image, 0, PNG.length);
             if (extra == 0) {
@@ -331,6 +291,10 @@ class CreateMediaStorageIntegrationTest {
             assertEquals(1 - extra, calls.get());
             assertFalse(Files.exists(temp.path));
         }
+    }
+
+    private CreateMediaStorageService storageService(TemporaryFiles temp, CreateMediaObjectPort store) {
+        return new CreateMediaStorageService(validator(), store, key -> Optional.empty(), temp, temp, temp);
     }
 
     private static CreateMediaValidationService validator() {

@@ -5,6 +5,7 @@ import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
 import com.louiekury.media.upload.application.model.DirectUploadSession;
+import com.louiekury.media.upload.application.model.MediaKeyPrefix;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
 import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
 import com.louiekury.media.upload.application.port.out.PublishDirectMediaPort;
@@ -151,7 +152,7 @@ class DirectUploadServiceTest {
                 unused(CreateMediaStorageUseCase.class),
                 unused(PublishDirectMediaPort.class),
                 clock,
-                "dev/media/",
+                new MediaKeyPrefix("dev/media/"),
                 urlLifetime,
                 SESSION_LIFETIME,
                 Duration.ofMinutes(5),

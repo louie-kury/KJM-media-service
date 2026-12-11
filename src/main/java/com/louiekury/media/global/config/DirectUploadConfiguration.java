@@ -4,6 +4,7 @@ import com.louiekury.media.storage.application.createmediastorage.CreateMediaSto
 import com.louiekury.media.storage.application.port.in.query.GetMediaObjectUseCase;
 import com.louiekury.media.upload.adapter.out.client.S3DirectUploadPresignAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.DirectUploadSessionJdbcAdapter;
+import com.louiekury.media.upload.application.model.MediaKeyPrefix;
 import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
 import com.louiekury.media.upload.application.port.out.PresignDirectUploadPort;
 import com.louiekury.media.upload.application.port.out.PublishDirectMediaPort;
@@ -46,7 +47,8 @@ public class DirectUploadConfiguration {
         GetMediaObjectUseCase objects,
         CreateMediaStorageUseCase storage,
         PublishDirectMediaPort media,
-        @Value("${media.s3.prefix:}") String keyPrefix,
+        Clock clock,
+        MediaKeyPrefix keyPrefix,
         @Value("${media.direct-upload.url-lifetime:5m}") Duration urlLifetime,
         @Value("${media.direct-upload.session-lifetime:30m}") Duration sessionLifetime,
         @Value("${media.direct-upload.completion-lease:5m}") Duration completionLease,
@@ -58,7 +60,7 @@ public class DirectUploadConfiguration {
             objects,
             storage,
             media,
-            Clock.systemUTC(),
+            clock,
             keyPrefix,
             urlLifetime,
             sessionLifetime,
