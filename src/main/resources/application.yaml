@@ -31,10 +31,16 @@ media:
   direct-upload:
     enabled: ${MEDIA_DIRECT_UPLOAD_ENABLED:false}
     accept-new: ${MEDIA_DIRECT_UPLOAD_ACCEPT_NEW:true}
+    single-write-enabled: ${MEDIA_DIRECT_UPLOAD_SINGLE_WRITE_ENABLED:false}
     url-lifetime: ${MEDIA_DIRECT_UPLOAD_URL_LIFETIME:5m}
     session-lifetime: ${MEDIA_DIRECT_UPLOAD_SESSION_LIFETIME:30m}
     completion-lease: ${MEDIA_DIRECT_UPLOAD_COMPLETION_LEASE:5m}
     result-lifetime: ${MEDIA_DIRECT_UPLOAD_RESULT_LIFETIME:24h}
+    cleanup:
+      enabled: ${MEDIA_DIRECT_UPLOAD_CLEANUP_ENABLED:false}
+      transfer-grace: ${MEDIA_DIRECT_UPLOAD_CLEANUP_TRANSFER_GRACE:}
+      recheck-delay: ${MEDIA_DIRECT_UPLOAD_CLEANUP_RECHECK_DELAY:}
+      fixed-delay: ${MEDIA_DIRECT_UPLOAD_CLEANUP_FIXED_DELAY:}
 
 springdoc:
   api-docs:
