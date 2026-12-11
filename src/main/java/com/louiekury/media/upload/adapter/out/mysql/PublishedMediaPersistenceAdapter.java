@@ -100,12 +100,14 @@ public class PublishedMediaPersistenceAdapter implements PublishMediaPort, Publi
             .sql("""
             UPDATE direct_upload_session SET completed_at = :completed, lease_token = NULL, lease_until = NULL
             WHERE upload_uuid = UUID_TO_BIN(:id) AND uploader_uuid = UUID_TO_BIN(:uploader)
-                AND completed_at IS NULL AND rejection IS NULL
+                AND completed_at IS NULL AND rejection IS NULL AND cleanup_state IS NULL
+                AND (object_key IS NULL OR object_key = :objectKey)
                 AND lease_token = UUID_TO_BIN(:token) AND lease_until > :completed
             """)
             .param("id", session.getId().toString())
             .param("uploader", session.getUploaderId().toString())
             .param("token", token.toString())
+            .param("objectKey", stored.getKey().getBytes(StandardCharsets.UTF_8))
             .param("completed", utc(completedAt))
             .update();
         if (claimed != 1) {

@@ -9,6 +9,7 @@ import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
 import com.louiekury.media.upload.application.port.out.PresignDirectUploadPort;
 import com.louiekury.media.upload.application.port.out.PublishDirectMediaPort;
 import com.louiekury.media.upload.application.service.command.DirectUploadService;
+import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationUseCase;
 import java.time.Clock;
 import java.time.Duration;
 import javax.sql.DataSource;
@@ -52,7 +53,10 @@ public class DirectUploadConfiguration {
         @Value("${media.direct-upload.url-lifetime:5m}") Duration urlLifetime,
         @Value("${media.direct-upload.session-lifetime:30m}") Duration sessionLifetime,
         @Value("${media.direct-upload.completion-lease:5m}") Duration completionLease,
-        @Value("${media.direct-upload.result-lifetime:24h}") Duration resultLifetime
+        @Value("${media.direct-upload.result-lifetime:24h}") Duration resultLifetime,
+        CreateMediaValidationUseCase validator,
+        @Value("${media.direct-upload.single-write-enabled:false}") boolean singleWriteEnabled,
+        @Value("${media.direct-upload.accept-new:true}") boolean acceptingNewUploads
     ) {
         return new DirectUploadService(
             sessions,
@@ -65,7 +69,10 @@ public class DirectUploadConfiguration {
             urlLifetime,
             sessionLifetime,
             completionLease,
-            resultLifetime
+            resultLifetime,
+            validator,
+            singleWriteEnabled,
+            acceptingNewUploads
         );
     }
 }
