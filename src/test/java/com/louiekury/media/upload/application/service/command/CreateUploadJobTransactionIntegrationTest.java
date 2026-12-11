@@ -89,8 +89,11 @@ class CreateUploadJobTransactionIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"PRIMARY, UPLOAD_JOB_ID_CONFLICT", "uk_upload_job_object_key, UPLOAD_OBJECT_KEY_CONFLICT",
-            "uk_other, UPLOAD_JOB_WRITE_FAILED"})
+    @CsvSource(textBlock = """
+        PRIMARY, UPLOAD_JOB_ID_CONFLICT
+        uk_upload_job_object_key, UPLOAD_OBJECT_KEY_CONFLICT
+        uk_other, UPLOAD_JOB_WRITE_FAILED
+        """)
     @DisplayName("롤백도 실패하면 삽입 실패 코드와 두 원인을 보존한다")
     void rollbackFailurePreservesInsertCodeAndBothCauses(String key, ErrorCode expected) {
         var sql = new SQLException("Duplicate entry 'value' for key 'upload_job." + key + "'", "23000", 1062);
