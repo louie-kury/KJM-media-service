@@ -52,7 +52,7 @@ public class DirectUploadController {
         HttpServletRequest request
     ) {
         UUID uploader = authenticatedUploader(request);
-        if (!acceptingNewUploads) {
+        if (!acceptingNewUploads && !uploads.hasSession(uploader, idempotencyKey)) {
             throw new BusinessException(ErrorCode.STORAGE_UNAVAILABLE);
         }
         var result = uploads.start(MediaVoMapper.toDirectUploadStartRequestDto(uploader, idempotencyKey, body));

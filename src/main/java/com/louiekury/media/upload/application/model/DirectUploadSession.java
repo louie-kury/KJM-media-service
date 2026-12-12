@@ -21,4 +21,6 @@ public class DirectUploadSession {
     private final Instant leaseUntil;
     private final Instant completedAt;
     private final ErrorCode rejection;
+    private final String objectKey;
+    private final boolean cleanupStarted;
 }
