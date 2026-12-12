@@ -8,6 +8,7 @@ import com.louiekury.media.upload.application.model.DirectUploadSession;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
 import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
 import com.louiekury.media.upload.application.port.out.PublishDirectMediaPort;
+import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationUseCase;
 import java.io.InputStream;
 import java.lang.reflect.Proxy;
 import java.time.Clock;
@@ -155,7 +156,10 @@ class DirectUploadServiceTest {
                 urlLifetime,
                 SESSION_LIFETIME,
                 Duration.ofMinutes(5),
-                Duration.ofHours(24)
+                Duration.ofHours(24),
+                unused(CreateMediaValidationUseCase.class),
+                false,
+                true
             );
         }
     }

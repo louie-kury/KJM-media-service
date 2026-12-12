@@ -4,6 +4,7 @@ import com.adobe.testing.s3mock.junit5.S3MockExtension;
 import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
+import com.louiekury.media.upload.adapter.out.client.S3DirectUploadCleanupAdapter;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,8 +16,10 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,6 +31,29 @@ class S3MockStorageIntegrationTest {
     static final S3MockExtension S3 = S3MockExtension.builder().silent().withSecureConnection(false).build();
     @TempDir
     Path directory;
+
+    @Test
+    @DisplayName("지정한 미완료 객체만 삭제하고 같은 삭제 요청과 늦은 PUT도 처리한다")
+    void cleansOnlyTheRequestedKeyAfterLatePut() {
+        String bucket = "direct-upload-cleanup-test";
+        String target = "direct-upload-objects/expired";
+        String retained = "direct-upload-objects/retained";
+        byte[] content = {1, 2, 3};
+        try (S3Client client = S3.createS3ClientV2()) {
+            client.createBucket(b -> b.bucket(bucket));
+            client.putObject(b -> b.bucket(bucket).key(retained), RequestBody.fromBytes(content));
+            var cleaner = new S3DirectUploadCleanupAdapter(client, bucket);
+
+            cleaner.deleteIfPresent(target);
+            client.putObject(b -> b.bucket(bucket).key(target), RequestBody.fromBytes(content));
+            cleaner.deleteIfPresent(target);
+            cleaner.deleteIfPresent(target);
+
+            var missing = assertThrows(S3Exception.class, () -> client.headObject(b -> b.bucket(bucket).key(target)));
+            assertEquals(404, missing.statusCode());
+            assertArrayEquals(content, client.getObjectAsBytes(b -> b.bucket(bucket).key(retained)).asByteArray());
+        }
+    }
 
     @Test
     @DisplayName("지연된 쓰기가 완료된 뒤 다시 조회하면 객체를 확인할 수 있다")
