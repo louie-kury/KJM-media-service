@@ -9,21 +9,30 @@ import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapte
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.model.ObservedObject;
+import com.louiekury.media.upload.application.model.DirectUploadCleanupClaim;
 import com.louiekury.media.upload.application.port.in.command.DirectUploadUseCase;
 import com.louiekury.media.upload.application.port.in.command.UploadMediaUseCase;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
+import com.louiekury.media.upload.application.port.out.DeleteDirectUploadObjectPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.port.out.PresignDirectUploadPort;
+import com.louiekury.media.upload.application.service.command.CleanDirectUploadsService;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +44,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
@@ -45,6 +55,7 @@ import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.support.EncodedResource;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.datasource.init.ScriptStatementFailedException;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
 import software.amazon.awssdk.regions.Region;
@@ -53,12 +64,14 @@ import software.amazon.awssdk.services.s3.S3Client;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MediaV1MySqlIntegrationTest {
     private static final Path SCRIPTS = Path.of("deploy/sql/media-v1");
+    private static final String SINGLE_WRITE = "--media.direct-upload.single-write-enabled=true";
     private static final UUID OWNER = UUID.fromString("00000000-0000-0000-0000-000000000042");
     private static final UUID OLD_MEDIA = UUID.fromString("00000000-0000-0000-0000-000000000041");
     private static final UUID OLD_POST = UUID.fromString("00000000-0000-0000-0000-000000000052");
@@ -190,6 +203,7 @@ class MediaV1MySqlIntegrationTest {
     void completesOnlyOnceAndReplaysExistingIdForOwner() throws Exception {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
                 var start = direct.start(request(OWNER, "direct-concurrent", "upload.png"));
@@ -239,10 +253,282 @@ class MediaV1MySqlIntegrationTest {
     }
 
     @Test
+    @DisplayName("V1 적용 전에 발급한 주소는 발급 중단 중에도 같은 키로 재발급하고 완료한다")
+    void v1SingleWriteKeepsOldSessionUsableWhileIssuanceIsPaused() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            var originalRequest = request(OWNER, "legacy-before-single-write", "upload.png");
+            UUID uploadId = UUID.randomUUID();
+            String originalKey = "direct-upload-candidates/" + uploadId;
+            seedLegacyDirectSession(db, uploadId);
+
+            run(db, "04-direct-upload-single-write.sql");
+            try (var storage = new MemoryStorage();
+                var app = openApplication(
+                    db.getCatalog(),
+                    storage,
+                    SINGLE_WRITE,
+                    "--media.direct-upload.accept-new=false"
+                )) {
+                var direct = app.getBean(DirectUploadUseCase.class);
+                var replay = direct.start(originalRequest);
+                assertEquals(uploadId, replay.getUploadId());
+                assertEquals(originalKey, uploadKey(replay.getUploadUrl()));
+                assertEquals(
+                    ErrorCode.STORAGE_UNAVAILABLE,
+                    assertThrows(
+                        BusinessException.class,
+                        () -> direct.start(request(OWNER, "paused-new-session", "upload.png"))
+                    ).getErrorCode()
+                );
+                assertEquals(1L, count(db, "SELECT COUNT(*) FROM direct_upload_session"));
+
+                storage.objects.put(originalKey, PNG);
+                UUID mediaId = direct.complete(OWNER, uploadId).orElseThrow().getMediaId();
+
+                assertEquals(mediaId, direct.complete(OWNER, uploadId).orElseThrow().getMediaId());
+                assertArrayEquals(PNG, storage.objects.get("direct-upload-final/" + uploadId));
+                assertEquals(1L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("V1 한 번 저장은 다시 쓰지 않고 완료 재호출에 같은 미디어를 반환한다")
+    void v1SingleWritePublishesUploadedKeyOnceWithoutServerPut() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
+                var direct = app.getBean(DirectUploadUseCase.class);
+                var uploadRequest = request(OWNER, "single-write-replay", "upload.png");
+                var started = direct.start(uploadRequest);
+                var uploadId = started.getUploadId();
+                String key = uploadKey(started.getUploadUrl());
+                assertEquals(key, uploadKey(direct.start(uploadRequest).getUploadUrl()));
+                storage.objects.put(key, PNG);
+                storage.beforeRead = reading -> assertEquals(key, reading);
+                storage.beforeWrite = ignored -> {
+                    throw new AssertionError("한 번 저장 경로에서 서버 PUT이 호출됐습니다");
+                };
+
+                rejectMediaInsert(db);
+                assertThrows(DataAccessException.class, () -> direct.complete(OWNER, uploadId));
+                assertEquals(
+                    0L,
+                    count(db, "SELECT COUNT(*) FROM direct_upload_session WHERE completed_at IS NOT NULL")
+                );
+                assertEquals(0L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
+                assertArrayEquals(PNG, storage.objects.get(key));
+                execute(db, "DROP TRIGGER reject_publication");
+
+                UUID mediaId = direct.complete(OWNER, uploadId).orElseThrow().getMediaId();
+
+                run(db, "04-direct-upload-single-write.sql");
+                assertEquals(mediaId, direct.complete(OWNER, uploadId).orElseThrow().getMediaId());
+                assertEquals(1L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
+                assertEquals(key, single(db, """
+                    SELECT CONVERT(object_key USING utf8mb4) FROM media WHERE direct_upload_uuid IS NOT NULL
+                    """, String.class));
+                assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(PNG), single(db, """
+                    SELECT checksum_sha256 FROM media WHERE direct_upload_uuid IS NOT NULL
+                    """, byte[].class));
+                assertEquals(1, storage.objects.size());
+                assertArrayEquals(PNG, storage.objects.get(key));
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("정리 대상 시각이 지나도 활성 완료 처리권과 완료 파일을 보호한다")
+    void v1SingleWriteCleanupKeepsActiveAndCompletedObject() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            try (var storage = new MemoryStorage();
+                var app = openApplication(
+                    db.getCatalog(),
+                    storage,
+                    SINGLE_WRITE,
+                    "--media.direct-upload.session-lifetime=2m",
+                    "--media.direct-upload.url-lifetime=1m"
+                )) {
+                var direct = app.getBean(DirectUploadUseCase.class);
+                var started = direct.start(request(OWNER, "completion-wins", "upload.png"));
+                UUID uploadId = started.getUploadId();
+                String key = uploadKey(started.getUploadUrl());
+                storage.objects.put(key, PNG);
+                var entered = new CountDownLatch(1);
+                var release = new CountDownLatch(1);
+                storage.beforeRead = ignored -> {
+                    entered.countDown();
+                    await(release);
+                };
+                var deleted = new ArrayList<String>();
+                var cleaner = cleanupAt(app, started.getSessionExpiresAt().plusSeconds(2), deleted::add);
+                var pool = Executors.newSingleThreadExecutor();
+                try {
+                    var completion = pool.submit(() -> direct.complete(OWNER, uploadId).orElseThrow().getMediaId());
+                    await(entered);
+
+                    cleaner.cleanDirectUploads();
+                    assertTrue(deleted.isEmpty(), "완료 처리권이 유효한 중에는 객체를 삭제하면 안 됩니다");
+                    release.countDown();
+                    UUID mediaId = completion.get(10, TimeUnit.SECONDS);
+
+                    cleaner.cleanDirectUploads();
+                    assertTrue(deleted.isEmpty(), "등록된 미디어가 참조하는 객체를 삭제하면 안 됩니다");
+                    assertEquals(mediaId, direct.complete(OWNER, uploadId).orElseThrow().getMediaId());
+                    assertArrayEquals(PNG, storage.objects.get(key));
+                } finally {
+                    release.countDown();
+                    pool.shutdownNow();
+                }
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("정리가 먼저 권한을 얻으면 완료가 끼어들어 곧 삭제될 객체를 등록하지 않는다")
+    void v1SingleWriteCleanupClaimFencesCompletionBeforeDeletion() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
+                var direct = app.getBean(DirectUploadUseCase.class);
+                var started = direct.start(request(OWNER, "cleanup-wins", "upload.png"));
+                UUID uploadId = started.getUploadId();
+                String key = uploadKey(started.getUploadUrl());
+                storage.objects.put(key, PNG);
+                var cleaner = cleanupAt(app, started.getSessionExpiresAt().plusSeconds(2), deleting -> {
+                    assertEquals(key, deleting);
+                    var failure = assertThrows(BusinessException.class, () -> direct.complete(OWNER, uploadId));
+                    assertEquals(ErrorCode.DIRECT_UPLOAD_EXPIRED, failure.getErrorCode());
+                    storage.objects.remove(deleting);
+                });
+
+                cleaner.cleanDirectUploads();
+
+                assertFalse(storage.objects.containsKey(key));
+                assertEquals(0L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
+                assertEquals(
+                    0L,
+                    count(db, "SELECT COUNT(*) FROM direct_upload_session WHERE completed_at IS NOT NULL")
+                );
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("전송 유예 중에는 삭제하지 않고 실패하면 10·30·60초 뒤에만 재시도한다")
+    void v1SingleWriteRetriesAfterGraceAndQuarantinesFourthFailure() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
+                var direct = app.getBean(DirectUploadUseCase.class);
+                var started = direct.start(request(OWNER, "delete-retry", "upload.png"));
+                String key = uploadKey(started.getUploadUrl());
+                var attempts = new ArrayList<String>();
+                DeleteDirectUploadObjectPort failingDelete = deleting -> {
+                    attempts.add(deleting);
+                    throw new IllegalStateException("isolated deletion failure");
+                };
+                Instant first = started.getSessionExpiresAt().plusSeconds(1);
+                cleanupAt(app, first.minusMillis(500), failingDelete).cleanDirectUploads();
+                assertTrue(attempts.isEmpty());
+
+                int expected = 0;
+                for (int offset : List.of(0, 10, 40, 100)) {
+                    Instant due = first.plusSeconds(offset);
+                    cleanupAt(app, due.minusMillis(1), failingDelete).cleanDirectUploads();
+                    assertEquals(expected, attempts.size());
+                    cleanupAt(app, due, failingDelete).cleanDirectUploads();
+                    assertEquals(++expected, attempts.size());
+                }
+                cleanupAt(app, first.plusSeconds(3600), failingDelete).cleanDirectUploads();
+                assertEquals(List.of(key, key, key, key), attempts);
+                assertEquals(1L, count(db, """
+                    SELECT COUNT(*) FROM direct_upload_session
+                    WHERE cleanup_state = 'FAILED' AND cleanup_failures = 4 AND cleanup_next_at IS NULL
+                    """));
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("늦게 도착한 5개 객체는 정해진 재확인 시각부터 회당 2개씩 빠짐없이 정리한다")
+    void v1SingleWriteRechecksLatePutsInBoundedBatches() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
+                var direct = app.getBean(DirectUploadUseCase.class);
+                var keys = new ArrayList<String>();
+                Instant afterGrace = Instant.EPOCH;
+                for (int i = 0; i < 5; i++) {
+                    var started = direct.start(request(OWNER, "late-put-" + i, "upload.png"));
+                    keys.add(uploadKey(started.getUploadUrl()));
+                    afterGrace = started.getSessionExpiresAt().plusSeconds(2);
+                }
+                var cleaner = cleanupAt(app, afterGrace, storage.objects::remove);
+                String backlog = "SELECT COUNT(*) FROM direct_upload_session WHERE cleanup_state = 'RECHECK'";
+                for (long expected : List.of(2L, 4L, 5L)) {
+                    cleaner.cleanDirectUploads();
+                    assertEquals(expected, count(db, backlog));
+                }
+
+                keys.forEach(key -> storage.objects.put(key, PNG));
+                cleanupAt(app, afterGrace.plusSeconds(59), storage.objects::remove).cleanDirectUploads();
+                assertEquals(5, storage.objects.size());
+                var recheck = cleanupAt(app, afterGrace.plusSeconds(60), storage.objects::remove);
+                for (int remaining : List.of(3, 1, 0)) {
+                    recheck.cleanDirectUploads();
+                    assertEquals(remaining, storage.objects.size());
+                }
+                assertEquals(5L, count(db, backlog));
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("정리 권한을 얻은 뒤 DB 재확인에 실패하면 객체를 삭제하지 않는다")
+    void v1SingleWriteKeepsObjectIfFinalDatabaseCheckFails() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
+                var direct = app.getBean(DirectUploadUseCase.class);
+                var started = direct.start(request(OWNER, "uncertain-delete", "upload.png"));
+                String key = uploadKey(started.getUploadUrl());
+                storage.objects.put(key, PNG);
+                var sessions = new JdbcDirectUploadCleanupAdapter(app.getBean(DataSource.class)) {
+                    @Override
+                    public boolean mayDelete(DirectUploadCleanupClaim claim, Instant now) {
+                        assertEquals(key, claim.getObjectKey());
+                        throw new DataAccessResourceFailureException("isolated final DB check failure");
+                    }
+                };
+                var cleaner = cleanupAt(
+                    sessions,
+                    started.getSessionExpiresAt().plusSeconds(2),
+                    storage.objects::remove
+                );
+
+                assertThrows(DataAccessResourceFailureException.class, cleaner::cleanDirectUploads);
+
+                assertArrayEquals(PNG, storage.objects.get(key));
+                assertEquals(1L, count(db, "SELECT COUNT(*) FROM direct_upload_session WHERE cleanup_state='CLAIMED'"));
+            }
+        });
+    }
+
+    @Test
     @DisplayName("직접 업로드는 DB 등록 실패 후 이미 저장한 객체로 같은 미디어를 한 번만 완료한다")
     void retriesDirectPublicationAfterDatabaseFailure() throws Exception {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
             rejectMediaInsert(db);
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
@@ -466,7 +752,69 @@ class MediaV1MySqlIntegrationTest {
         );
     }
 
-    private static ConfigurableApplicationContext openApplication(String schema, MemoryStorage storage) {
+    private static String uploadKey(String fixtureUrl) {
+        return URI.create(fixtureUrl).getPath().substring(1);
+    }
+
+    private static void seedLegacyDirectSession(Connection db, UUID uploadId) throws SQLException {
+        try (var statement = db.prepareStatement("""
+            INSERT INTO direct_upload_session (upload_uuid, uploader_uuid, idempotency_key, file_name, content_type,
+                size_bytes, created_at, expires_at)
+            VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), 'legacy-before-single-write', 'upload.png', 'image/png', ?,
+                UTC_TIMESTAMP(6) - INTERVAL 10 MINUTE, UTC_TIMESTAMP(6) + INTERVAL 20 MINUTE)
+            """)) {
+            statement.setString(1, uploadId.toString());
+            statement.setString(2, OWNER.toString());
+            statement.setLong(3, PNG.length);
+            statement.executeUpdate();
+        }
+    }
+
+    private static CleanDirectUploadsService cleanupAt(
+        ConfigurableApplicationContext app,
+        Instant time,
+        DeleteDirectUploadObjectPort objects
+    ) {
+        return cleanupAt(new JdbcDirectUploadCleanupAdapter(app.getBean(DataSource.class)), time, objects);
+    }
+
+    private static CleanDirectUploadsService cleanupAt(
+        JdbcDirectUploadCleanupAdapter sessions,
+        Instant time,
+        DeleteDirectUploadObjectPort objects
+    ) {
+        return new CleanDirectUploadsService(
+            sessions,
+            objects,
+            Clock.fixed(time, ZoneOffset.UTC),
+            Duration.ofSeconds(1),
+            Duration.ofMinutes(1),
+            Duration.ofMinutes(1),
+            2,
+            2
+        );
+    }
+
+    private static ConfigurableApplicationContext openApplication(
+        String schema,
+        MemoryStorage storage,
+        String... options
+    ) {
+        var args = new ArrayList<>(
+            List
+                .of(
+                    "--spring.datasource.url=" + UploadJobMySqlIntegrationTest.withDatabase(testUrl(), schema),
+                    "--spring.datasource.username=" + required("MEDIA_TEST_DB_USER"),
+                    "--spring.datasource.password=" + required("MEDIA_TEST_DB_PASSWORD"),
+                    "--spring.jpa.hibernate.ddl-auto=none",
+                    "--media.s3.bucket=test-bucket",
+                    "--media.s3.region=us-east-1",
+                    "--media.s3.prefix=",
+                    "--media.direct-upload.enabled=true",
+                    "--eureka.client.enabled=false"
+                )
+        );
+        args.addAll(List.of(options));
         return new SpringApplicationBuilder(MediaApplication.class).web(WebApplicationType.NONE).initializers(app -> {
             var context = (GenericApplicationContext) app;
             context.addBeanFactoryPostProcessor(beans -> beans.registerSingleton("s3MediaObjectStorage", storage));
@@ -475,18 +823,7 @@ class MediaV1MySqlIntegrationTest {
                     PresignDirectUploadPort.class,
                     () -> (key, size, lifetime) -> "https://fixture.invalid/" + key
                 );
-        })
-            .run(
-                "--spring.datasource.url=" + UploadJobMySqlIntegrationTest.withDatabase(testUrl(), schema),
-                "--spring.datasource.username=" + required("MEDIA_TEST_DB_USER"),
-                "--spring.datasource.password=" + required("MEDIA_TEST_DB_PASSWORD"),
-                "--spring.jpa.hibernate.ddl-auto=none",
-                "--media.s3.bucket=test-bucket",
-                "--media.s3.region=us-east-1",
-                "--media.s3.prefix=",
-                "--media.direct-upload.enabled=true",
-                "--eureka.client.enabled=false"
-            );
+        }).run(args.toArray(String[]::new));
     }
 
     private static void withTeamSchema(SqlTest test) throws Exception {
@@ -609,6 +946,8 @@ class MediaV1MySqlIntegrationTest {
     private static final class MemoryStorage extends S3MediaObjectStorageAdapter {
         private final Map<String, byte[]> objects = new ConcurrentHashMap<>();
         private final Map<String, ObservedObject> metadata = new ConcurrentHashMap<>();
+        private Consumer<String> beforeRead = key -> {
+        };
         private Consumer<String> beforeWrite = key -> {
         };
 
@@ -618,6 +957,7 @@ class MediaV1MySqlIntegrationTest {
 
         @Override
         public InputStream getMediaObject(String key) {
+            beforeRead.accept(key);
             byte[] found = objects.get(key);
             if (found == null) {
                 throw new StorageException(StorageFailure.OBJECT_NOT_FOUND, key);

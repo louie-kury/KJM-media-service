@@ -398,7 +398,9 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                         UUID.randomUUID(),
                         expired,
                         null,
-                        null
+                        null,
+                        value.getObjectKey(),
+                        value.isCleanupStarted()
                     )
                 );
         }
@@ -422,7 +424,9 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                 token,
                 until,
                 completedAt,
-                rejection
+                rejection,
+                value.getObjectKey(),
+                value.isCleanupStarted()
             );
         }
     }
@@ -499,6 +503,59 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                 JsonMapper.builder().build().readTree(result.body()).path("code").asString()
             );
             assertNull(CANDIDATE_KEY.get());
+        }
+    }
+
+    @Test
+    @DisplayName("신규 접수 중단 중에도 기존 세션은 같은 키로 재발급하고 완료할 수 있다")
+    void reissuesExistingSessionWhenAcceptanceIsPaused() throws Exception {
+        String requestKey = "paused-issued";
+        UUID uploadId = startDirectUpload(requestKey);
+        String originalKey = CANDIDATE_KEY.get();
+        try (var server = openMediaHttpServer(
+            "--media.direct-upload.accept-new=false",
+            "--media.security.internal-token-secret=" + GatewayTestToken.TEST_SECRET
+        )) {
+            var request = directUploadRequest(requestKey, PNG.length);
+            request.uri(serverUri(server).resolve("/api/media/uploads"));
+            var response = send(authenticated(request));
+            assertEquals(200, response.statusCode(), response.body());
+            var json = JsonMapper.builder().build();
+            assertEquals(uploadId.toString(), json.readTree(response.body()).at("/data/uploadId").asString());
+            assertEquals(originalKey, CANDIDATE_KEY.get());
+
+            DIRECT_OBJECTS.put(originalKey, PNG);
+            var complete = completeDirectUploadRequest(uploadId);
+            complete.uri(serverUri(server).resolve("/api/media/uploads/" + uploadId + "/complete"));
+            var completed = send(authenticated(complete));
+            assertEquals(200, completed.statusCode(), completed.body());
+            assertMediaDetail(completed.body(), "photo.png", "POST_ATTACHMENT");
+        }
+    }
+
+    @Test
+    @DisplayName("한 번 저장의 완료 응답과 재호출은 같은 ID와 파일 URL이며 서버 저장은 없다")
+    void replaysSingleWriteHttpResultWithoutServerPut() throws Exception {
+        try (var server = openMediaHttpServer(
+            "--media.direct-upload.single-write-enabled=true",
+            "--media.security.internal-token-secret=" + GatewayTestToken.TEST_SECRET
+        )) {
+            URI uploads = serverUri(server).resolve("/api/media/uploads");
+            var request = directUploadRequest("single-write-http", PNG.length).uri(uploads);
+            var started = send(authenticated(request));
+            assertEquals(201, started.statusCode(), started.body());
+            var json = JsonMapper.builder().build();
+            UUID uploadId = UUID.fromString(json.readTree(started.body()).at("/data/uploadId").asString());
+            DIRECT_OBJECTS.put(CANDIDATE_KEY.get(), PNG);
+
+            URI complete = URI.create(uploads + "/" + uploadId + "/complete");
+            for (int i = 0; i < 2; i++) {
+                var response = send(authenticated(completeDirectUploadRequest(uploadId).uri(complete)));
+                assertEquals(200, response.statusCode(), response.body());
+                assertMediaDetail(response.body(), "photo.png", "POST_ATTACHMENT");
+            }
+            assertEquals(0, FINAL_WRITES.get());
+            assertEquals(1, OBJECT_READS.get());
         }
     }
 
