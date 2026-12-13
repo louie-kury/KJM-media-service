@@ -9,6 +9,7 @@ import com.louiekury.media.upload.adapter.out.mysql.PublishedMediaAccessPersiste
 import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaJpaRepository;
 import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
+import com.louiekury.media.upload.application.port.out.MemberProfilePhotoStorePort;
 import com.louiekury.media.upload.application.service.command.AbandonMediaService;
 import com.louiekury.media.upload.application.service.command.AttachPostMediaService;
 import com.louiekury.media.upload.application.service.query.GetPublishedMediaService;
@@ -35,11 +36,12 @@ public class PublishedMediaConfiguration {
     @Bean
     GetPublishedMediaService getPublishedMediaService(
         MediaAccessStorePort media,
-        ObjectProvider<GetPostMediaAccessPort> posts
+        ObjectProvider<GetPostMediaAccessPort> posts,
+        MemberProfilePhotoStorePort profiles
     ) {
         return new GetPublishedMediaService(media, posts.getIfAvailable(() -> (postId, mediaId, viewerId) -> {
             throw new BusinessException(ErrorCode.MEDIA_ACCESS_UNAVAILABLE);
-        }));
+        }), profiles);
     }
 
     @Bean

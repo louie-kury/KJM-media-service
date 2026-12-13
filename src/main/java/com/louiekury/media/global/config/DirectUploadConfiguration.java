@@ -54,7 +54,8 @@ public class DirectUploadConfiguration {
         @Value("${media.direct-upload.result-lifetime:24h}") Duration resultLifetime,
         CreateMediaValidationUseCase validator,
         @Value("${media.direct-upload.single-write-enabled:false}") boolean singleWriteEnabled,
-        @Value("${media.direct-upload.accept-new:true}") boolean acceptingNewUploads
+        @Value("${media.direct-upload.accept-new:true}") boolean acceptingNewUploads,
+        @Value("${media.direct-upload.member-profile-enabled:false}") boolean memberProfileEnabled
     ) {
         return new DirectUploadService(
             sessions,
@@ -70,7 +71,8 @@ public class DirectUploadConfiguration {
             resultLifetime,
             validator,
             singleWriteEnabled,
-            acceptingNewUploads
+            acceptingNewUploads,
+            memberProfileEnabled
         );
     }
 }
