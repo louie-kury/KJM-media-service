@@ -4,6 +4,7 @@ import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.upload.adapter.in.web.vo.DirectUploadStartRequestVo;
 import com.louiekury.media.upload.adapter.in.web.vo.DirectUploadStartResponseVo;
 import com.louiekury.media.upload.adapter.in.web.vo.MediaDetailResponseVo;
+import com.louiekury.media.upload.adapter.in.web.vo.MediaRefResponseVo;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartResultDto;
 import com.louiekury.media.upload.application.port.in.dto.GetPublishedMediaResultDto;
@@ -55,6 +56,16 @@ public final class MediaVoMapper {
         String idempotencyKey
     ) {
         return UploadMediaRequestDto.of(uploaderId, usage, fileName, contentType, input, idempotencyKey);
+    }
+
+    public static MediaRefResponseVo toMediaRefResponseVo(UploadMediaResultDto detail, URI location) {
+        return new MediaRefResponseVo(
+            detail.getMediaId(),
+            detail.getFileName(),
+            detail.getContentType(),
+            detail.getFileSizeBytes(),
+            location + "/file"
+        );
     }
 
     public static MediaDetailResponseVo toMediaDetailResponseVo(GetPublishedMediaResultDto result, URI location) {

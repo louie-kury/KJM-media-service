@@ -1,6 +1,7 @@
 package com.louiekury.media.upload.adapter.out.mysql;
 
 import com.louiekury.media.domain.exception.ErrorCode;
+import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.upload.application.model.DirectUploadSession;
 import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
 import java.nio.charset.StandardCharsets;
@@ -21,7 +22,7 @@ public class DirectUploadSessionJdbcAdapter implements DirectUploadSessionPort {
         SELECT BIN_TO_UUID(upload_uuid) AS upload_id, BIN_TO_UUID(uploader_uuid) AS uploader_id,
             idempotency_key, file_name, content_type, size_bytes, created_at, expires_at,
             BIN_TO_UUID(lease_token) AS token, lease_until, completed_at, rejection, object_key,
-            cleanup_state IS NOT NULL AS cleanup_started
+            cleanup_state IS NOT NULL AS cleanup_started, media_usage
         FROM direct_upload_session
         """;
 
@@ -38,9 +39,9 @@ public class DirectUploadSessionJdbcAdapter implements DirectUploadSessionPort {
                 .sql("""
                 INSERT INTO direct_upload_session
                     (upload_uuid, uploader_uuid, idempotency_key, file_name, content_type, size_bytes,
-                        created_at, expires_at, object_key)
+                        created_at, expires_at, object_key, media_usage)
                 VALUES (UUID_TO_BIN(:id), UUID_TO_BIN(:uploader), :key, :name, :type, :size, :created, :expires,
-                    :objectKey)
+                    :objectKey, :usage)
                 """)
                 .param("id", session.getId().toString())
                 .param("uploader", session.getUploaderId().toString())
@@ -50,6 +51,7 @@ public class DirectUploadSessionJdbcAdapter implements DirectUploadSessionPort {
                 .param("size", session.getSizeBytes())
                 .param("created", utc(session.getCreatedAt()))
                 .param("expires", utc(session.getExpiresAt()))
+                .param("usage", session.getUsage().name())
                 .param(
                     "objectKey",
                     session.getObjectKey() == null ? null : session.getObjectKey().getBytes(StandardCharsets.UTF_8),
@@ -143,7 +145,8 @@ public class DirectUploadSessionJdbcAdapter implements DirectUploadSessionPort {
             instant(row, "completed_at"),
             rejection == null ? null : ErrorCode.valueOf(rejection),
             objectKey == null ? null : new String(objectKey, StandardCharsets.UTF_8),
-            row.getBoolean("cleanup_started")
+            row.getBoolean("cleanup_started"),
+            MediaUsage.valueOf(row.getString("media_usage"))
         );
     }
 

@@ -24,14 +24,18 @@ media:
     gateway-base-url: ${MEDIA_GATEWAY_BASE_URL:http://localhost:8080}
   security:
     internal-token-secret: ${MEDIA_INTERNAL_TOKEN_SECRET:}
+    member-profile-token-secret: ${MEMBER_MEDIA_JWT_SECRET:}
   s3:
     bucket: ${AWS_S3_BUCKET}
     region: ${AWS_REGION}
     prefix: ${AWS_S3_PREFIX:}
+  member-profile:
+    consumer-enabled: ${MEDIA_MEMBER_PROFILE_CONSUMER_ENABLED:false}
   direct-upload:
     enabled: ${MEDIA_DIRECT_UPLOAD_ENABLED:false}
     accept-new: ${MEDIA_DIRECT_UPLOAD_ACCEPT_NEW:true}
     single-write-enabled: ${MEDIA_DIRECT_UPLOAD_SINGLE_WRITE_ENABLED:false}
+    member-profile-enabled: ${MEDIA_DIRECT_UPLOAD_MEMBER_PROFILE_ENABLED:false}
     url-lifetime: ${MEDIA_DIRECT_UPLOAD_URL_LIFETIME:5m}
     session-lifetime: ${MEDIA_DIRECT_UPLOAD_SESSION_LIFETIME:30m}
     completion-lease: ${MEDIA_DIRECT_UPLOAD_COMPLETION_LEASE:5m}
