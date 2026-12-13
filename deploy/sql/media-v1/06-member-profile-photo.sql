@@ -8,4 +8,4 @@ CREATE TABLE IF NOT EXISTS member_profile_photo (
     kafka_offset BIGINT NOT NULL,
     -- The zero UUID identifies current state. Other rows are durable Kafka event receipts.
     PRIMARY KEY (account_uuid, last_event_uuid)
-);
+) ENGINE=InnoDB;
