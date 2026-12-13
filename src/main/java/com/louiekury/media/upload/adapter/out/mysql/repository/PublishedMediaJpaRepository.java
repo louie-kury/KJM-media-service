@@ -45,12 +45,13 @@ public interface PublishedMediaJpaRepository extends JpaRepository<PublishedMedi
     @Modifying
     @Query(value = """
             INSERT INTO media_attachment (uuid, media_id, target_type, target_uuid, created_at)
-            VALUES (:attachmentId, :mediaId, 'POST', :postId, :now)
+            VALUES (:attachmentId, :mediaId, :targetType, :targetId, :now)
             """, nativeQuery = true)
-    void insertPostAttachment(
+    void insertAttachment(
         @Param("mediaId") long mediaId,
         @Param("attachmentId") String attachmentId,
-        @Param("postId") String postId,
+        @Param("targetType") String targetType,
+        @Param("targetId") String targetId,
         @Param("now") LocalDateTime now
     );
 }

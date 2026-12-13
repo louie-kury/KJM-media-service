@@ -22,10 +22,16 @@ final class GatewayInternalTokenVerifier {
     private static final Duration ISSUED_AT_SKEW = Duration.ofSeconds(5);
 
     private final Clock clock;
+    private final String issuer;
     private final NimbusJwtDecoder decoder;
 
     GatewayInternalTokenVerifier(String secret, Clock clock) {
+        this(secret, clock, "gateway");
+    }
+
+    GatewayInternalTokenVerifier(String secret, Clock clock, String issuer) {
         this.clock = clock;
+        this.issuer = issuer;
         this.decoder = secret == null || secret.isEmpty() ? null : newDecoder(secret, clock);
     }
 
@@ -41,7 +47,7 @@ final class GatewayInternalTokenVerifier {
             Jwt jwt = decoder.decode(token);
             // Nimbus can normalize an audience string and truncate or overflow NumericDate values.
             var claims = SignedJWT.parse(jwt.getTokenValue()).getPayload().toJSONObject();
-            if (claims == null || !"gateway".equals(claims.get(JwtClaimNames.ISS))
+            if (claims == null || !issuer.equals(claims.get(JwtClaimNames.ISS))
                 || !List.of("media-service").equals(claims.get(JwtClaimNames.AUD))
                 || !(claims.get(JwtClaimNames.JTI) instanceof String tokenId)
                 || !UUID.fromString(tokenId).toString().equalsIgnoreCase(tokenId)

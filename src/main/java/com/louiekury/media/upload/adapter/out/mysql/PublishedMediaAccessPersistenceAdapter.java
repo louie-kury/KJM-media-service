@@ -53,16 +53,34 @@ public class PublishedMediaAccessPersistenceAdapter implements MediaAccessStoreP
     @Override
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void attachPost(UUID mediaId, UUID uploaderId, UUID postId) {
-        Objects.requireNonNull(postId);
+        attach(mediaId, uploaderId, postId, "POST", MediaUsage.POST_ATTACHMENT);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public UploadMediaResultDto attachProfile(UUID mediaId, UUID accountId) {
+        return toEntry(attach(mediaId, accountId, accountId, "PROFILE", MediaUsage.MEMBER_PROFILE)).getDetail();
+    }
+
+    private PublishedMediaAccessRow attach(
+        UUID mediaId,
+        UUID uploaderId,
+        UUID targetId,
+        String targetType,
+        MediaUsage usage
+    ) {
+        Objects.requireNonNull(targetId);
         PublishedMediaAccessRow row = lockOwned(mediaId, uploaderId);
-        if (row.getAbandonedAt() != null || !MediaUsage.POST_ATTACHMENT.name().equals(row.getMediaUsage())) {
+        if (row.getAbandonedAt() != null || !usage.name().equals(row.getMediaUsage())) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
         if (row.getTargetType() == null) {
-            repository.insertPostAttachment(row.getId(), UUID.randomUUID().toString(), postId.toString(), now());
-        } else if (!"POST".equals(row.getTargetType()) || !postId.toString().equals(row.getTargetId())) {
+            repository
+                .insertAttachment(row.getId(), UUID.randomUUID().toString(), targetType, targetId.toString(), now());
+        } else if (!targetType.equals(row.getTargetType()) || !targetId.toString().equals(row.getTargetId())) {
             throw new BusinessException(ErrorCode.MEDIA_IN_USE);
         }
+        return row;
     }
 
     private PublishedMediaAccessRow lockOwned(UUID mediaId, UUID uploaderId) {

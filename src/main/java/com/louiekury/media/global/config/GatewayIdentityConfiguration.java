@@ -3,6 +3,7 @@ package com.louiekury.media.global.config;
 import com.louiekury.media.global.adapter.in.web.security.GatewayIdentityFilter;
 import com.louiekury.media.global.adapter.in.web.security.GatewayIdentityVerifier;
 import com.louiekury.media.global.adapter.in.web.security.GatewayPostAttachmentFilter;
+import com.louiekury.media.global.adapter.in.web.security.GatewayProfilePhotoFilter;
 import jakarta.servlet.DispatcherType;
 import java.time.Clock;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,6 +23,17 @@ class GatewayIdentityConfiguration {
         var verifier = new GatewayIdentityVerifier(secret, Clock.systemUTC());
         var registration = new FilterRegistrationBean<>(new GatewayIdentityFilter(verifier));
         registration.addUrlPatterns(GatewayIdentityFilter.UPLOAD_PATH, GatewayIdentityFilter.UPLOAD_PATH + "/*");
+        registration.setDispatcherTypes(DispatcherType.REQUEST);
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 20);
+        return registration;
+    }
+
+    @Bean
+    FilterRegistrationBean<GatewayProfilePhotoFilter> gatewayProfilePhotoFilter(
+        @Value("${media.security.member-profile-token-secret:}") String secret
+    ) {
+        var registration = new FilterRegistrationBean<>(new GatewayProfilePhotoFilter(secret, Clock.systemUTC()));
+        registration.addUrlPatterns(GatewayProfilePhotoFilter.PATH + "/*");
         registration.setDispatcherTypes(DispatcherType.REQUEST);
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 20);
         return registration;
