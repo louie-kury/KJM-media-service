@@ -160,7 +160,8 @@ class DirectUploadServiceTest {
                 Duration.ofHours(24),
                 unused(CreateMediaValidationUseCase.class),
                 false,
-                true
+                true,
+                false
             );
         }
     }

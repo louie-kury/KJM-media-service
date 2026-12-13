@@ -84,7 +84,7 @@ public class PublishedMediaPersistenceAdapter implements PublishMediaPort, Publi
             JOIN direct_upload_session s ON s.upload_uuid = m.direct_upload_uuid
                 AND BIN_TO_UUID(s.uploader_uuid) = m.uploader_uuid
             WHERE m.direct_upload_uuid = UUID_TO_BIN(:id) AND s.completed_at IS NOT NULL
-                AND CAST(m.media_usage AS BINARY) = 'POST_ATTACHMENT'
+                AND CAST(m.media_usage AS BINARY) = CAST(s.media_usage AS BINARY)
             """).param("id", uploadId.toString()).query((row, number) -> toResult(row)).optional();
     }
 
@@ -101,12 +101,13 @@ public class PublishedMediaPersistenceAdapter implements PublishMediaPort, Publi
             UPDATE direct_upload_session SET completed_at = :completed, lease_token = NULL, lease_until = NULL
             WHERE upload_uuid = UUID_TO_BIN(:id) AND uploader_uuid = UUID_TO_BIN(:uploader)
                 AND completed_at IS NULL AND rejection IS NULL AND cleanup_state IS NULL
-                AND (object_key IS NULL OR object_key = :objectKey)
+                AND media_usage = :usage AND (object_key IS NULL OR object_key = :objectKey)
                 AND lease_token = UUID_TO_BIN(:token) AND lease_until > :completed
             """)
             .param("id", session.getId().toString())
             .param("uploader", session.getUploaderId().toString())
             .param("token", token.toString())
+            .param("usage", session.getUsage().name())
             .param("objectKey", stored.getKey().getBytes(StandardCharsets.UTF_8))
             .param("completed", utc(completedAt))
             .update();
@@ -117,7 +118,7 @@ public class PublishedMediaPersistenceAdapter implements PublishMediaPort, Publi
             .of(
                 insert(
                     session.getUploaderId(),
-                    MediaUsage.POST_ATTACHMENT,
+                    session.getUsage(),
                     session.getFileName(),
                     stored,
                     completedAt,

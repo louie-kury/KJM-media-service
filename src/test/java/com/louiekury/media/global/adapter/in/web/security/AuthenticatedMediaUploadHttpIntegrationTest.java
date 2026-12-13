@@ -102,6 +102,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     private static final AtomicInteger FINAL_WRITES = new AtomicInteger();
     private static final AtomicBoolean FAIL_PUBLICATION = new AtomicBoolean();
     private static final UUID POST_ID = UUID.fromString("00000000-0000-4000-8000-000000000035");
+    private static final String MEMBER_TEST_SECRET = "한".repeat(20) + "test";
     private static final HttpClient CLIENT = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
     private static ConfigurableApplicationContext context;
     private static URI uploadUri;
@@ -110,7 +111,8 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     static void startMediaHttpServer() {
         context = openMediaHttpServer(
             "--spring.profiles.active=dev",
-            "--media.security.internal-token-secret=" + GatewayTestToken.TEST_SECRET
+            "--media.security.internal-token-secret=" + GatewayTestToken.TEST_SECRET,
+            "--media.security.member-profile-token-secret=" + MEMBER_TEST_SECRET
         );
         uploadUri = serverUri(context).resolve("/api/media");
     }
@@ -285,7 +287,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                         session.getFileName(),
                         session.getContentType(),
                         session.getSizeBytes(),
-                        MediaUsage.POST_ATTACHMENT,
+                        session.getUsage(),
                         Instant.parse("2026-12-01T00:00:00Z")
                     );
                 DIRECT_RESULTS.put(session.getId(), result);
@@ -400,7 +402,8 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                         null,
                         null,
                         value.getObjectKey(),
-                        value.isCleanupStarted()
+                        value.isCleanupStarted(),
+                        value.getUsage()
                     )
                 );
         }
@@ -426,12 +429,29 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                 completedAt,
                 rejection,
                 value.getObjectKey(),
-                value.isCleanupStarted()
+                value.isCleanupStarted(),
+                value.getUsage()
             );
         }
     }
 
     private static final class ReadStore implements MediaAccessStorePort {
+        @Override
+        public UploadMediaResultDto attachProfile(UUID mediaId, UUID accountId) {
+            var entry = find(mediaId).orElseThrow();
+            ENTRY
+                .set(
+                    new MediaAccessEntry(
+                        entry.getDetail(),
+                        entry.getUploaderId(),
+                        entry.getObjectKey(),
+                        "PROFILE",
+                        accountId
+                    )
+                );
+            return entry.getDetail();
+        }
+
         @Override
         public Optional<MediaAccessEntry> find(UUID id) {
             return MEDIA_ID.equals(id) && !MEDIA_ABANDONED.get() ? Optional.ofNullable(ENTRY.get()) : Optional.empty();
@@ -557,6 +577,114 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
             assertEquals(0, FINAL_WRITES.get());
             assertEquals(1, OBJECT_READS.get());
         }
+    }
+
+    @Test
+    @DisplayName("회원 프로필 사진은 서버 재저장 없이 완료하고 동일 세션의 미디어 번호와 사용처를 유지한다")
+    void completesProfileSingleWriteWithoutServerPut() throws Exception {
+        try (var server = openMediaHttpServer(
+            "--media.direct-upload.member-profile-enabled=true",
+            "--media.security.internal-token-secret=" + GatewayTestToken.TEST_SECRET
+        )) {
+            var uploads = serverUri(server).resolve("/api/media/uploads");
+            String requestKey = "single-write-profile";
+            var start = send(
+                authenticated(directUploadRequest(requestKey, PNG.length, MediaUsage.MEMBER_PROFILE).uri(uploads))
+            );
+            assertEquals(201, start.statusCode(), start.body());
+            var json = JsonMapper.builder().build();
+            UUID uploadId = UUID.fromString(json.readTree(start.body()).at("/data/uploadId").asString());
+
+            var conflict = send(authenticated(directUploadRequest(requestKey, PNG.length).uri(uploads)));
+            assertEquals(409, conflict.statusCode(), conflict.body());
+
+            DIRECT_OBJECTS.put(CANDIDATE_KEY.get(), PNG);
+            URI complete = URI.create(uploads + "/" + uploadId + "/complete");
+            var first = send(authenticated(completeDirectUploadRequest(uploadId).uri(complete)));
+            var replay = send(authenticated(completeDirectUploadRequest(uploadId).uri(complete)));
+            assertEquals(200, first.statusCode(), first.body());
+            assertEquals(200, replay.statusCode(), replay.body());
+            assertMediaDetail(first.body(), "photo.png", "MEMBER_PROFILE");
+            assertEquals(json.readTree(first.body()).path("data"), json.readTree(replay.body()).path("data"));
+            assertEquals(0, FINAL_WRITES.get());
+            assertEquals(1, OBJECT_READS.get());
+        }
+    }
+
+    @Test
+    @DisplayName("회원 사진 연결 요청은 회원 서비스 권한을 검증하고 동일 연결의 결과를 조회한다")
+    void authorizesAndReadsProfileAttachment() throws Exception {
+        publishEntry(false, MediaUsage.MEMBER_PROFILE);
+        URI uri = serverUri(context).resolve("/api/internal/member-profiles/" + ACCOUNT_ID + "/photos/" + MEDIA_ID);
+        String scope = "profile-photos:manage";
+        String claims = boardServiceClaims("member-service", scope).replace("\"gateway\"", "\"member-service\"");
+        byte[] memberKey = MEMBER_TEST_SECRET.getBytes(StandardCharsets.UTF_8);
+        assertEquals(64, memberKey.length);
+        String member = GatewayTestToken.sign(claims, "HS512", memberKey);
+        String wrongKey = GatewayTestToken.sign(claims, "HS512", "x".repeat(64).getBytes(StandardCharsets.UTF_8));
+        String wrongAlgorithm = GatewayTestToken.sign(claims, "HS256", memberKey);
+        String gateway = boardServiceToken("member-service", scope);
+        String board = boardServiceToken("board-service", "post-attachments:link");
+
+        assertEquals(401, send(HttpRequest.newBuilder(uri).GET()).statusCode());
+        var put = HttpRequest.BodyPublishers.noBody();
+        assertEquals(401, send(HttpRequest.newBuilder(uri).header("X-Internal-Token", wrongKey).PUT(put)).statusCode());
+        assertEquals(
+            401,
+            send(HttpRequest.newBuilder(uri).header("X-Internal-Token", wrongAlgorithm).GET()).statusCode()
+        );
+        assertEquals(401, send(HttpRequest.newBuilder(uri).header("X-Internal-Token", board).PUT(put)).statusCode());
+        assertEquals(401, send(HttpRequest.newBuilder(uri).header("X-Internal-Token", gateway).PUT(put)).statusCode());
+        String wrongScope = GatewayTestToken.sign(claims.replace(scope, "profiles:create"), "HS512", memberKey);
+        assertEquals(
+            403,
+            send(HttpRequest.newBuilder(uri).header("X-Internal-Token", wrongScope).PUT(put)).statusCode()
+        );
+        String longClaims = boardServiceClaims("member-service", scope, 61)
+            .replace("\"gateway\"", "\"member-service\"");
+        String tooLong = GatewayTestToken.sign(longClaims, "HS512", memberKey);
+        assertEquals(401, send(HttpRequest.newBuilder(uri).header("X-Internal-Token", tooLong).PUT(put)).statusCode());
+        assertEquals(
+            405,
+            send(HttpRequest.newBuilder(uri).header("X-Internal-Token", member).method("HEAD", put)).statusCode()
+        );
+        var publicUri = serverUri(context).resolve("/api/media/" + MEDIA_ID + "/file");
+        String account = ACCOUNT_ID.toString();
+        Instant now = Instant.now();
+        String wrongIssuer = GatewayTestToken
+            .sign(GatewayTestToken.claims(account, account, "member-service", "media-service", now, 60), "HS256");
+        String memberSignedGatewayToken = GatewayTestToken
+            .sign(GatewayTestToken.claims(account, account, "gateway", "media-service", now, 60), "HS256", memberKey);
+        for (String rejected : List.of(wrongIssuer, memberSignedGatewayToken)) {
+            assertEquals(
+                401,
+                send(
+                    HttpRequest
+                        .newBuilder(publicUri)
+                        .header("X-Account-Id", account)
+                        .header("X-Internal-Token", rejected)
+                        .GET()
+                ).statusCode()
+            );
+        }
+        assertEquals(404, send(HttpRequest.newBuilder(uri).header("X-Internal-Token", member).GET()).statusCode());
+
+        var attached = send(HttpRequest.newBuilder(uri).header("X-Internal-Token", member).PUT(put));
+        assertEquals(200, attached.statusCode(), attached.body());
+        var json = new tools.jackson.databind.ObjectMapper();
+        var envelope = json.readTree(attached.body());
+        assertEquals(1, envelope.size());
+        var data = envelope.path("data");
+        assertEquals(MEDIA_ID.toString(), data.path("mediaId").asText());
+        assertEquals("photo.png", data.path("fileName").asText());
+        assertEquals("image/png", data.path("contentType").asText());
+        assertEquals("/media-service/api/media/" + MEDIA_ID + "/file", data.path("fileUrl").asText());
+        assertTrue(data.path("fileSize").isNumber());
+        assertEquals(5, data.size());
+
+        var read = send(HttpRequest.newBuilder(uri).header("X-Internal-Token", member).GET());
+        assertEquals(200, read.statusCode(), read.body());
+        assertEquals(data, json.readTree(read.body()).path("data"));
     }
 
     @Test
@@ -1290,11 +1418,15 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     }
 
     private static HttpRequest.Builder directUploadRequest(String idempotencyKey, int fileSize) {
+        return directUploadRequest(idempotencyKey, fileSize, MediaUsage.POST_ATTACHMENT);
+    }
+
+    private static HttpRequest.Builder directUploadRequest(String idempotencyKey, int fileSize, MediaUsage usage) {
         var request = JsonMapper
             .builder()
             .build()
             .createObjectNode()
-            .put("usage", "POST_ATTACHMENT")
+            .put("usage", usage.name())
             .put("fileName", "photo.png")
             .put("contentType", "image/png")
             .put("fileSize", fileSize);

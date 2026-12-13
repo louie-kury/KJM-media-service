@@ -9,13 +9,19 @@ import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapte
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.model.ObservedObject;
+import com.louiekury.media.upload.adapter.in.kafka.MemberProfilePhotoListener;
 import com.louiekury.media.upload.application.model.DirectUploadCleanupClaim;
+import com.louiekury.media.upload.application.port.in.command.ApplyMemberProfilePhotoUseCase;
 import com.louiekury.media.upload.application.port.in.command.DirectUploadUseCase;
+import com.louiekury.media.upload.application.port.in.command.ManageProfilePhotoUseCase;
 import com.louiekury.media.upload.application.port.in.command.UploadMediaUseCase;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
+import com.louiekury.media.upload.application.port.in.query.GetProfilePhotoAttachmentUseCase;
+import com.louiekury.media.upload.application.port.in.query.GetPublishedMediaUseCase;
 import com.louiekury.media.upload.application.port.out.DeleteDirectUploadObjectPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
+import com.louiekury.media.upload.application.port.out.MemberProfilePhotoStorePort;
 import com.louiekury.media.upload.application.port.out.PresignDirectUploadPort;
 import com.louiekury.media.upload.application.service.command.CleanDirectUploadsService;
 import java.io.ByteArrayInputStream;
@@ -43,10 +49,15 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import javax.sql.DataSource;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -58,6 +69,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.datasource.init.ScriptStatementFailedException;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 
@@ -65,6 +77,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -72,6 +85,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class MediaV1MySqlIntegrationTest {
     private static final Path SCRIPTS = Path.of("deploy/sql/media-v1");
     private static final String SINGLE_WRITE = "--media.direct-upload.single-write-enabled=true";
+    private static final String PROFILE_WRITE = "--media.direct-upload.member-profile-enabled=true";
     private static final UUID OWNER = UUID.fromString("00000000-0000-0000-0000-000000000042");
     private static final UUID OLD_MEDIA = UUID.fromString("00000000-0000-0000-0000-000000000041");
     private static final UUID OLD_POST = UUID.fromString("00000000-0000-0000-0000-000000000052");
@@ -204,6 +218,7 @@ class MediaV1MySqlIntegrationTest {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
                 var start = direct.start(request(OWNER, "direct-concurrent", "upload.png"));
@@ -263,6 +278,7 @@ class MediaV1MySqlIntegrationTest {
             seedLegacyDirectSession(db, uploadId);
 
             run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
             try (var storage = new MemoryStorage();
                 var app = openApplication(
                     db.getCatalog(),
@@ -294,11 +310,251 @@ class MediaV1MySqlIntegrationTest {
     }
 
     @Test
+    @DisplayName("회원 프로필 파일은 같은 S3 키로 완료하고 MySQL에 사용처를 보존한다")
+    void v1PublishesProfileWithOriginalKeyAndUsage() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
+            try (var storage = new MemoryStorage();
+                var app = openApplication(db.getCatalog(), storage, PROFILE_WRITE)) {
+                var direct = app.getBean(DirectUploadUseCase.class);
+                var started = direct
+                    .start(
+                        new DirectUploadStartRequestDto(
+                            OWNER,
+                            "profile-single-write",
+                            MediaUsage.MEMBER_PROFILE,
+                            "profile.png",
+                            "image/png",
+                            (long) PNG.length
+                        )
+                    );
+                String key = uploadKey(started.getUploadUrl());
+                storage.objects.put(key, PNG);
+                storage.beforeWrite = ignored -> {
+                    throw new AssertionError("회원 프로필 파일을 서버에서 다시 저장했습니다");
+                };
+                var completed = direct.complete(OWNER, started.getUploadId()).orElseThrow();
+
+                assertEquals(MediaUsage.MEMBER_PROFILE, completed.getUsage());
+                assertEquals(
+                    completed.getMediaId(),
+                    direct.complete(OWNER, started.getUploadId()).orElseThrow().getMediaId()
+                );
+                assertEquals(1L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
+                assertEquals(
+                    "MEMBER_PROFILE",
+                    single(db, "SELECT media_usage FROM direct_upload_session", String.class)
+                );
+                assertEquals(key, single(db, """
+                    SELECT CONVERT(object_key USING utf8mb4) FROM media WHERE direct_upload_uuid IS NOT NULL
+                    """, String.class));
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("회원 사진은 상태 이벤트 순서와 중복을 처리하고 탈퇴 후에는 예전 사진을 공개하지 않는다")
+    void currentProfilePhotoStateKeepsOrderAndWithdrawal() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
+            run(db, "06-member-profile-photo.sql");
+            try (var storage = new MemoryStorage();
+                var app = openApplication(db.getCatalog(), storage, PROFILE_WRITE)) {
+                var uploads = app.getBean(DirectUploadUseCase.class);
+                var media = app.getBean(MediaAccessStorePort.class);
+                var profileState = app.getBean(MemberProfilePhotoStorePort.class);
+                var events = app.getBean(ApplyMemberProfilePhotoUseCase.class);
+                UUID first = uploadProfile(uploads, storage, "current-profile-first");
+                UUID second = uploadProfile(uploads, storage, "current-profile-second");
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> media.attachProfile(first, UUID.randomUUID()))
+                        .getErrorCode()
+                );
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> media.attachProfile(OLD_MEDIA, OWNER)).getErrorCode()
+                );
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> media.attachProfile(UUID.randomUUID(), OWNER))
+                        .getErrorCode()
+                );
+                media.attachProfile(first, OWNER);
+                media.attachProfile(first, OWNER);
+                media.attachProfile(second, OWNER);
+
+                assertFalse(profileState.isCurrent(OWNER, first));
+                UUID firstEvent = UUID.randomUUID();
+                events.apply(OWNER, first, false, firstEvent, 0, 10);
+                assertTrue(profileState.isCurrent(OWNER, first));
+
+                events.apply(OWNER, second, false, UUID.randomUUID(), 0, 11);
+                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 9);
+                events.apply(OWNER, first, false, firstEvent, 0, 12);
+                assertFalse(profileState.isCurrent(OWNER, first));
+                assertTrue(profileState.isCurrent(OWNER, second));
+
+                events.apply(OWNER, null, true, UUID.randomUUID(), 0, 13);
+                events.apply(OWNER, second, false, UUID.randomUUID(), 0, 14);
+                assertFalse(profileState.isCurrent(OWNER, second));
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("교체 이벤트 대기 중 기존 사진을 다시 선택하면 마지막 선택이 공개된다")
+    void exposesReselectedProfilePhotoAfterDelayedReplacement() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
+            run(db, "06-member-profile-photo.sql");
+            try (var storage = new MemoryStorage();
+                var app = openApplication(db.getCatalog(), storage, PROFILE_WRITE)) {
+                var uploads = app.getBean(DirectUploadUseCase.class);
+                var photos = app.getBean(ManageProfilePhotoUseCase.class);
+                var attachments = app.getBean(GetProfilePhotoAttachmentUseCase.class);
+                var files = app.getBean(GetPublishedMediaUseCase.class);
+                var events = app.getBean(ApplyMemberProfilePhotoUseCase.class);
+                UUID first = uploadProfile(uploads, storage, "reselected-profile-first");
+                UUID second = uploadProfile(uploads, storage, "reselected-profile-second");
+                photos.attach(OWNER, first);
+                photos.attach(OWNER, second);
+                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 10);
+                assertTrue(files.getPublishedMedia(first, null).isPublicFile());
+
+                photos.attach(OWNER, first);
+                events.apply(OWNER, second, false, UUID.randomUUID(), 0, 11);
+                assertEquals(first, attachments.getAttachment(OWNER, first).getMediaId());
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> files.getPublishedMedia(first, null)).getErrorCode()
+                );
+                assertTrue(files.getPublishedMedia(second, null).isPublicFile());
+
+                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 12);
+                assertTrue(files.getPublishedMedia(first, null).isPublicFile());
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> files.getPublishedMedia(second, null)).getErrorCode()
+                );
+
+                events.apply(OWNER, null, false, UUID.randomUUID(), 0, 13);
+                assertEquals(first, attachments.getAttachment(OWNER, first).getMediaId());
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> files.getPublishedMedia(first, null)).getErrorCode()
+                );
+                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 14);
+                assertTrue(files.getPublishedMedia(first, null).isPublicFile());
+
+                events.apply(OWNER, null, true, UUID.randomUUID(), 0, 15);
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> files.getPublishedMedia(first, null)).getErrorCode()
+                );
+            }
+        });
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "MEDIA_TEST_KAFKA_BOOTSTRAP", matches = ".+")
+    @DisplayName("격리 Kafka에서 사진 변경과 탈퇴 이벤트를 소비해 공개 사진을 갱신한다")
+    void readsProfileEventsFromKafkaAndUpdatesMySql() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
+            run(db, "06-member-profile-photo.sql");
+            String bootstrap = required("MEDIA_TEST_KAFKA_BOOTSTRAP");
+            try (var storage = new MemoryStorage();
+                var app = openApplication(
+                    db.getCatalog(),
+                    storage,
+                    PROFILE_WRITE,
+                    "--media.member-profile.consumer-enabled=true",
+                    "--spring.kafka.bootstrap-servers=" + bootstrap
+                );
+                var producer = new KafkaProducer<String, String>(
+                    Map.of("bootstrap.servers", bootstrap, "max.block.ms", 10_000),
+                    new StringSerializer(),
+                    new StringSerializer()
+                )) {
+                var uploads = app.getBean(DirectUploadUseCase.class);
+                var media = app.getBean(MediaAccessStorePort.class);
+                var profileState = app.getBean(MemberProfilePhotoStorePort.class);
+                assertEquals("true", app.getEnvironment().getProperty("media.member-profile.consumer-enabled"));
+                assertNotNull(app.getBean(MemberProfilePhotoListener.class));
+                var listener = app
+                    .getBean(KafkaListenerEndpointRegistry.class)
+                    .getListenerContainer("media-member-profile-v1");
+                assertNotNull(listener, "Kafka 회원 사진 리스너가 등록되지 않았습니다");
+                assertTrue(listener.isRunning(), "Kafka 회원 사진 리스너가 시작되지 않았습니다");
+                UUID first = uploadProfile(uploads, storage, "broker-first");
+                UUID second = uploadProfile(uploads, storage, "broker-second");
+                media.attachProfile(first, OWNER);
+                media.attachProfile(second, OWNER);
+                assertFalse(profileState.isCurrent(OWNER, first));
+
+                sendProfileEvent(producer, "created", first);
+                awaitPhoto(() -> profileState.isCurrent(OWNER, first));
+                sendProfileEvent(producer, "updated", second);
+                awaitPhoto(() -> profileState.isCurrent(OWNER, second));
+                assertFalse(profileState.isCurrent(OWNER, first));
+                sendProfileEvent(producer, "withdrawn", null);
+                awaitPhoto(() -> !profileState.isCurrent(OWNER, second));
+            }
+        });
+    }
+
+    private static void sendProfileEvent(KafkaProducer<String, String> producer, String type, UUID photo)
+        throws Exception {
+        String payload = photo == null ? "{}" : "{\"profileMediaId\":\"" + photo + "\"}";
+        String event = """
+            {"eventType":"member.profile.%s","aggregateUuid":"%s","eventId":"%s","payload":%s}
+            """.formatted(type, OWNER, UUID.randomUUID(), payload);
+        producer.send(new ProducerRecord<>("member.profile.v1", OWNER.toString(), event)).get(10, TimeUnit.SECONDS);
+    }
+
+    private static void awaitPhoto(BooleanSupplier state) throws InterruptedException {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            if (state.getAsBoolean()) {
+                return;
+            }
+            TimeUnit.MILLISECONDS.sleep(100);
+        }
+        assertTrue(state.getAsBoolean(), "Kafka 회원 사진 이벤트가 MySQL에 반영되지 않았습니다");
+    }
+
+    private static UUID uploadProfile(DirectUploadUseCase uploads, MemoryStorage storage, String key) {
+        var started = uploads
+            .start(
+                new DirectUploadStartRequestDto(
+                    OWNER,
+                    key,
+                    MediaUsage.MEMBER_PROFILE,
+                    "profile.png",
+                    "image/png",
+                    (long) PNG.length
+                )
+            );
+        storage.objects.put(uploadKey(started.getUploadUrl()), PNG);
+        return uploads.complete(OWNER, started.getUploadId()).orElseThrow().getMediaId();
+    }
+
+    @Test
     @DisplayName("V1 한 번 저장은 다시 쓰지 않고 완료 재호출에 같은 미디어를 반환한다")
     void v1SingleWritePublishesUploadedKeyOnceWithoutServerPut() throws Exception {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
                 var uploadRequest = request(OWNER, "single-write-replay", "upload.png");
@@ -324,7 +580,7 @@ class MediaV1MySqlIntegrationTest {
 
                 UUID mediaId = direct.complete(OWNER, uploadId).orElseThrow().getMediaId();
 
-                run(db, "04-direct-upload-single-write.sql");
+                run(db, "05-direct-upload-usage.sql");
                 assertEquals(mediaId, direct.complete(OWNER, uploadId).orElseThrow().getMediaId());
                 assertEquals(1L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
                 assertEquals(key, single(db, """
@@ -345,6 +601,7 @@ class MediaV1MySqlIntegrationTest {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
             try (var storage = new MemoryStorage();
                 var app = openApplication(
                     db.getCatalog(),
@@ -394,6 +651,7 @@ class MediaV1MySqlIntegrationTest {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
                 var started = direct.start(request(OWNER, "cleanup-wins", "upload.png"));
@@ -425,6 +683,7 @@ class MediaV1MySqlIntegrationTest {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
                 var started = direct.start(request(OWNER, "delete-retry", "upload.png"));
@@ -462,6 +721,7 @@ class MediaV1MySqlIntegrationTest {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
                 var keys = new ArrayList<String>();
@@ -497,6 +757,7 @@ class MediaV1MySqlIntegrationTest {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
                 var started = direct.start(request(OWNER, "uncertain-delete", "upload.png"));
@@ -529,6 +790,7 @@ class MediaV1MySqlIntegrationTest {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
             rejectMediaInsert(db);
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var direct = app.getBean(DirectUploadUseCase.class);

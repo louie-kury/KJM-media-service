@@ -34,6 +34,7 @@ jobs:
           AWS_S3_BUCKET: ${{ vars.AWS_S3_BUCKET || secrets.AWS_S3_BUCKET }}
           AWS_S3_PREFIX: ${{ vars.AWS_S3_PREFIX || secrets.AWS_S3_PREFIX }}
           MEDIA_INTERNAL_TOKEN_SECRET: ${{ vars.MEDIA_INTERNAL_TOKEN_SECRET || secrets.MEDIA_INTERNAL_TOKEN_SECRET }}
+          MEMBER_MEDIA_JWT_SECRET: ${{ secrets.MEMBER_MEDIA_JWT_SECRET }}
           EUREKA_SERVER_URL: ${{ vars.EUREKA_SERVER_URL || secrets.EUREKA_SERVER_URL }}
           MEDIA_EUREKA_ENABLED: ${{ vars.MEDIA_EUREKA_ENABLED || secrets.MEDIA_EUREKA_ENABLED }}
           BOARD_SERVICE_URL: ${{ vars.BOARD_SERVICE_URL || 'http://board-service:8080' }}
