@@ -12,14 +12,17 @@ import com.louiekury.media.storage.application.model.ObservedObject;
 import com.louiekury.media.upload.adapter.in.kafka.MemberProfilePhotoListener;
 import com.louiekury.media.upload.application.model.DirectUploadCleanupClaim;
 import com.louiekury.media.upload.application.port.in.command.ApplyMemberProfilePhotoUseCase;
+import com.louiekury.media.upload.application.port.in.command.AttachPetProfilePhotoUseCase;
 import com.louiekury.media.upload.application.port.in.command.CleanDirectUploadsUseCase;
 import com.louiekury.media.upload.application.port.in.command.DirectUploadUseCase;
 import com.louiekury.media.upload.application.port.in.command.ManageProfilePhotoUseCase;
 import com.louiekury.media.upload.application.port.in.command.SyncPostAttachmentsUseCase;
 import com.louiekury.media.upload.application.port.in.command.UploadMediaUseCase;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.PetProfilePhotoRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.SyncPostAttachmentsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
+import com.louiekury.media.upload.application.port.in.query.GetPetProfilePhotoAttachmentUseCase;
 import com.louiekury.media.upload.application.port.in.query.GetProfilePhotoAttachmentUseCase;
 import com.louiekury.media.upload.application.port.in.query.GetPublishedMediaUseCase;
 import com.louiekury.media.upload.application.port.out.DeleteDirectUploadObjectPort;
@@ -363,6 +366,62 @@ class MediaV1MySqlIntegrationTest {
                 assertEquals(key, single(db, """
                     SELECT CONVERT(object_key USING utf8mb4) FROM media WHERE direct_upload_uuid IS NOT NULL
                     """, String.class));
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("PET 업로드 사용처를 저장하고 연결 쓰기 실패 뒤 같은 요청으로 안전하게 다시 저장한다")
+    void savesPetProfileUsageAndRetriesFailedAttachmentWrite() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
+            run(db, "06-member-profile-photo.sql");
+            run(db, "08-pet-profile-upload-usage.sql");
+            run(db, "08-pet-profile-upload-usage.sql");
+            try (var storage = new MemoryStorage();
+                var app = openApplication(db.getCatalog(), storage, "--media.direct-upload.pet-profile-enabled=true")) {
+                var uploads = app.getBean(DirectUploadUseCase.class);
+                var attach = app.getBean(AttachPetProfilePhotoUseCase.class);
+                var lookup = app.getBean(GetPetProfilePhotoAttachmentUseCase.class);
+                var started = uploads
+                    .start(
+                        new DirectUploadStartRequestDto(
+                            OWNER,
+                            "pet-attach-retry",
+                            MediaUsage.PET_PROFILE,
+                            "pet.png",
+                            "image/png",
+                            (long) PNG.length
+                        )
+                    );
+                storage.objects.put(uploadKey(started.getUploadUrl()), PNG);
+                var photo = uploads.complete(OWNER, started.getUploadId()).orElseThrow();
+                assertEquals(MediaUsage.PET_PROFILE, photo.getUsage());
+                assertEquals("PET_PROFILE", single(db, "SELECT media_usage FROM direct_upload_session", String.class));
+
+                var request = new PetProfilePhotoRequestDto(UUID.randomUUID(), photo.getMediaId(), OWNER);
+                execute(db, """
+                    CREATE TRIGGER reject_pet_attachment_insert BEFORE INSERT ON media_attachment
+                    FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'isolated pet attachment failure'
+                    """);
+                assertThrows(DataAccessException.class, () -> attach.attach(request));
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> lookup.getAttachment(request)).getErrorCode()
+                );
+                execute(db, "DROP TRIGGER reject_pet_attachment_insert");
+
+                assertEquals(photo.getMediaId(), attach.attach(request).getMediaId());
+                assertEquals(photo.getMediaId(), attach.attach(request).getMediaId());
+                assertEquals(photo.getMediaId(), lookup.getAttachment(request).getMediaId());
+                assertEquals(1L, count(db, "SELECT COUNT(*) FROM media_attachment WHERE target_type = 'PET'"));
+                var otherPet = new PetProfilePhotoRequestDto(UUID.randomUUID(), photo.getMediaId(), OWNER);
+                assertEquals(
+                    ErrorCode.MEDIA_IN_USE,
+                    assertThrows(BusinessException.class, () -> attach.attach(otherPet)).getErrorCode()
+                );
             }
         });
     }

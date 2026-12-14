@@ -121,6 +121,36 @@ class DirectUploadServiceTest {
         assertEquals(List.of(URL_LIFETIME), fixture.signedValidities);
     }
 
+    @Test
+    @DisplayName("반려동물 사진 신규 발급 플래그를 지키고 요청 키가 같아도 기존 세션의 사용처를 바꾸지 않는다")
+    void gatesNewPetUploadsAndPreservesSessionUsageOnRetry() {
+        var disabled = new Fixture(URL_LIFETIME);
+        var request = petRequest(disabled);
+        var unavailable = assertThrows(BusinessException.class, () -> disabled.service.start(request));
+        assertEquals(ErrorCode.STORAGE_UNAVAILABLE, unavailable.getErrorCode());
+        assertTrue(disabled.signedValidities.isEmpty());
+
+        var enabled = new Fixture(URL_LIFETIME, true);
+        var started = enabled.service.start(request);
+        assertEquals(MediaUsage.PET_PROFILE, enabled.sessions.stored.getUsage());
+        assertEquals(started.getUploadId(), enabled.service.start(request).getUploadId());
+
+        var conflict = assertThrows(BusinessException.class, () -> enabled.service.start(enabled.request));
+        assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT, conflict.getErrorCode());
+    }
+
+    private static DirectUploadStartRequestDto petRequest(Fixture fixture) {
+        var request = fixture.request;
+        return new DirectUploadStartRequestDto(
+            request.getUploaderId(),
+            request.getIdempotencyKey(),
+            MediaUsage.PET_PROFILE,
+            request.getFileName(),
+            request.getContentType(),
+            request.getFileSize()
+        );
+    }
+
     private static final class Fixture {
         private final MutableClock clock = new MutableClock();
         private final SingleSessionStore sessions = new SingleSessionStore(clock);
@@ -138,6 +168,10 @@ class DirectUploadServiceTest {
         private Duration lookupElapsed = Duration.ZERO;
 
         Fixture(Duration urlLifetime) {
+            this(urlLifetime, false);
+        }
+
+        Fixture(Duration urlLifetime, boolean petProfileEnabled) {
             service = new DirectUploadService(sessions, (key, size, validity) -> {
                 signedValidities.add(validity);
                 return "https://test-storage.invalid/upload-" + signedValidities.size();
@@ -157,7 +191,8 @@ class DirectUploadServiceTest {
                 Duration.ofHours(24),
                 unused(CreateMediaValidationUseCase.class),
                 true,
-                false
+                false,
+                petProfileEnabled
             );
         }
     }

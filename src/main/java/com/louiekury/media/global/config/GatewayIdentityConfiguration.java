@@ -2,6 +2,7 @@ package com.louiekury.media.global.config;
 
 import com.louiekury.media.global.adapter.in.web.security.GatewayIdentityFilter;
 import com.louiekury.media.global.adapter.in.web.security.GatewayIdentityVerifier;
+import com.louiekury.media.global.adapter.in.web.security.GatewayPetPhotoFilter;
 import com.louiekury.media.global.adapter.in.web.security.GatewayPostAttachmentFilter;
 import com.louiekury.media.global.adapter.in.web.security.GatewayProfilePhotoFilter;
 import jakarta.servlet.DispatcherType;
@@ -34,6 +35,17 @@ class GatewayIdentityConfiguration {
     ) {
         var registration = new FilterRegistrationBean<>(new GatewayProfilePhotoFilter(secret, Clock.systemUTC()));
         registration.addUrlPatterns(GatewayProfilePhotoFilter.PATH + "/*");
+        registration.setDispatcherTypes(DispatcherType.REQUEST);
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 20);
+        return registration;
+    }
+
+    @Bean
+    FilterRegistrationBean<GatewayPetPhotoFilter> gatewayPetPhotoFilter(
+        @Value("${media.security.pet-profile-token-secret:}") String secret
+    ) {
+        var registration = new FilterRegistrationBean<>(new GatewayPetPhotoFilter(secret, Clock.systemUTC()));
+        registration.addUrlPatterns(GatewayPetPhotoFilter.PATH + "/*");
         registration.setDispatcherTypes(DispatcherType.REQUEST);
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 20);
         return registration;
