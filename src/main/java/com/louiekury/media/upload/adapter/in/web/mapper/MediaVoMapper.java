@@ -8,6 +8,7 @@ import com.louiekury.media.upload.adapter.in.web.vo.MediaRefResponseVo;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartResultDto;
 import com.louiekury.media.upload.application.port.in.dto.GetPublishedMediaResultDto;
+import com.louiekury.media.upload.application.port.in.dto.PetProfilePhotoRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import java.io.InputStream;
@@ -56,6 +57,10 @@ public final class MediaVoMapper {
         String idempotencyKey
     ) {
         return UploadMediaRequestDto.of(uploaderId, usage, fileName, contentType, input, idempotencyKey);
+    }
+
+    public static PetProfilePhotoRequestDto toPetProfilePhotoRequestDto(UUID petId, UUID mediaId, UUID ownerId) {
+        return new PetProfilePhotoRequestDto(petId, mediaId, ownerId);
     }
 
     public static MediaRefResponseVo toMediaRefResponseVo(UploadMediaResultDto detail, URI location) {

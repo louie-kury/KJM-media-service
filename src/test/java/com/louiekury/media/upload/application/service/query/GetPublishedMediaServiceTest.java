@@ -6,6 +6,7 @@ import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.upload.application.model.MediaAccessEntry;
 import com.louiekury.media.upload.application.model.PostMediaAccess;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
+import com.louiekury.media.upload.application.port.out.GetPetMediaAccessPort.PetMediaAccess;
 import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.port.out.MemberProfilePhotoStorePort;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,6 +34,7 @@ class GetPublishedMediaServiceTest {
     @DisplayName("비회원이 미연결 파일이나 제한 용도 파일을 요청하면 게시판 조회 없이 접근을 거절한다")
     void anonymousViewerCannotReadUnattachedOrRestrictedFiles() {
         assertHidden(entry(MediaUsage.POST_ATTACHMENT, null, null));
+        assertHidden(entry(MediaUsage.PET_PROFILE, "PET", UUID.randomUUID()));
         assertHidden(entry(MediaUsage.HEALTH_ATTACHMENT, "HEALTH", postId));
         assertHidden(entry(MediaUsage.MEMBER_PROFILE, "POST", postId));
         assertHidden(entry(MediaUsage.CONSULTATION_ATTACHMENT, "CONSULTATION", postId));
@@ -48,7 +51,12 @@ class GetPublishedMediaServiceTest {
             assertNull(viewer);
             return access.get();
         };
-        var service = new GetPublishedMediaService(media, posts, profileState((account, photo) -> fail()));
+        var service = new GetPublishedMediaService(
+            media,
+            posts,
+            profileState((account, photo) -> fail()),
+            (pet, photo, viewer) -> fail()
+        );
         assertEquals("file-key", service.getPublishedMedia(mediaId, null).getObjectKey());
         access.set(PostMediaAccess.DENIED);
         assertDenied(service, ErrorCode.NOT_FOUND);
@@ -69,7 +77,12 @@ class GetPublishedMediaServiceTest {
             assertEquals(mediaId, file);
             return current.get();
         });
-        var service = new GetPublishedMediaService(store(profile), (post, file, viewer) -> fail(), profiles);
+        var service = new GetPublishedMediaService(
+            store(profile),
+            (post, file, viewer) -> fail(),
+            profiles,
+            (pet, photo, viewer) -> fail()
+        );
         assertDenied(service, ErrorCode.NOT_FOUND);
         current.set(true);
         var result = service.getPublishedMedia(mediaId, null);
@@ -79,11 +92,48 @@ class GetPublishedMediaServiceTest {
         assertDenied(service, ErrorCode.NOT_FOUND);
     }
 
+    @Test
+    @DisplayName("현재 반려동물 사진만 비공개로 반환하고 접근 거절과 확인 장애를 구분한다")
+    void petPhotoRequiresCurrentPetAccessAndRemainsPrivate() {
+        UUID petId = UUID.randomUUID();
+        UUID ownerId = UUID.randomUUID();
+        UUID otherId = UUID.randomUUID();
+        var state = new AtomicReference<>(PetMediaAccess.ALLOWED);
+        var detail = UploadMediaResultDto
+            .of(mediaId, "file.jpg", "image/jpeg", 1, MediaUsage.PET_PROFILE, Instant.EPOCH);
+        var service = new GetPublishedMediaService(
+            store(new MediaAccessEntry(detail, ownerId, "file-key", "PET", petId)),
+            (post, photo, viewer) -> fail(),
+            profileState((account, photo) -> fail()),
+            (target, photo, viewer) -> {
+                assertEquals(petId, target);
+                assertEquals(mediaId, photo);
+                return ownerId.equals(viewer) ? state.get() : PetMediaAccess.DENIED;
+            }
+        );
+
+        var allowed = service.getPublishedMedia(mediaId, ownerId);
+        assertEquals("file-key", allowed.getObjectKey());
+        assertFalse(allowed.isPublicFile());
+        assertPetDenied(service, otherId, ErrorCode.NOT_FOUND);
+
+        state.set(PetMediaAccess.DENIED);
+        assertPetDenied(service, ownerId, ErrorCode.NOT_FOUND);
+        state.set(PetMediaAccess.UNAVAILABLE);
+        assertPetDenied(service, ownerId, ErrorCode.MEDIA_ACCESS_UNAVAILABLE);
+    }
+
+    private void assertPetDenied(GetPublishedMediaService service, UUID viewerId, ErrorCode expected) {
+        var error = assertThrows(BusinessException.class, () -> service.getPublishedMedia(mediaId, viewerId));
+        assertEquals(expected, error.getErrorCode());
+    }
+
     private void assertHidden(MediaAccessEntry entry) {
         var service = new GetPublishedMediaService(
             store(entry),
             (post, media, viewer) -> fail(),
-            profileState((account, photo) -> fail())
+            profileState((account, photo) -> fail()),
+            (pet, photo, viewer) -> fail()
         );
         assertDenied(service, ErrorCode.NOT_FOUND);
     }

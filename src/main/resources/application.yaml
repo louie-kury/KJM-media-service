@@ -20,11 +20,13 @@ spring:
 
 media:
   board-base-url: ${BOARD_SERVICE_URL:http://board-service:8080}
+  pet-base-url: ${PET_SERVICE_URL:http://pet-service:8080}
   web:
     gateway-base-url: ${MEDIA_GATEWAY_BASE_URL:http://localhost:8080}
   security:
     internal-token-secret: ${MEDIA_INTERNAL_TOKEN_SECRET:}
     member-profile-token-secret: ${MEMBER_MEDIA_JWT_SECRET:}
+    pet-profile-token-secret: ${PET_MEDIA_JWT_SECRET:}
   s3:
     bucket: ${AWS_S3_BUCKET}
     region: ${AWS_REGION}
@@ -33,6 +35,7 @@ media:
     enabled: ${MEDIA_DIRECT_UPLOAD_ENABLED:false}
     accept-new: ${MEDIA_DIRECT_UPLOAD_ACCEPT_NEW:true}
     member-profile-enabled: ${MEDIA_DIRECT_UPLOAD_MEMBER_PROFILE_ENABLED:false}
+    pet-profile-enabled: ${MEDIA_DIRECT_UPLOAD_PET_PROFILE_ENABLED:false}
     url-lifetime: ${MEDIA_DIRECT_UPLOAD_URL_LIFETIME:5m}
     session-lifetime: ${MEDIA_DIRECT_UPLOAD_SESSION_LIFETIME:30m}
     completion-lease: ${MEDIA_DIRECT_UPLOAD_COMPLETION_LEASE:5m}

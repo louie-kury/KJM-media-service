@@ -9,6 +9,7 @@ import com.louiekury.media.upload.application.model.MediaAccessEntry;
 import com.louiekury.media.upload.application.model.PostAttachmentState;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
+import com.louiekury.media.upload.application.port.out.PetProfilePhotoStorePort;
 import com.louiekury.media.upload.application.port.out.SyncPostAttachmentsPort;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -23,7 +24,11 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Component
-public class PublishedMediaAccessPersistenceAdapter implements MediaAccessStorePort, SyncPostAttachmentsPort {
+public class PublishedMediaAccessPersistenceAdapter
+    implements
+        MediaAccessStorePort,
+        PetProfilePhotoStorePort,
+        SyncPostAttachmentsPort {
     private final PublishedMediaJpaRepository repository;
     private final Clock clock;
 
@@ -64,6 +69,12 @@ public class PublishedMediaAccessPersistenceAdapter implements MediaAccessStoreP
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public UploadMediaResultDto attachProfile(UUID mediaId, UUID accountId) {
         return toEntry(attach(mediaId, accountId, accountId, "PROFILE", MediaUsage.MEMBER_PROFILE)).getDetail();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public UploadMediaResultDto attachPetPhoto(UUID mediaId, UUID ownerId, UUID petId) {
+        return toEntry(attach(mediaId, ownerId, petId, "PET", MediaUsage.PET_PROFILE)).getDetail();
     }
 
     private PublishedMediaAccessRow attach(

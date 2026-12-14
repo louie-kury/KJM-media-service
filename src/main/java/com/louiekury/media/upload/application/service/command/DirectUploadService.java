@@ -51,6 +51,7 @@ public class DirectUploadService implements DirectUploadUseCase {
     private final CreateMediaValidationUseCase validator;
     private final boolean acceptingNewUploads;
     private final boolean memberProfileEnabled;
+    private final boolean petProfileEnabled;
 
     public DirectUploadService(
         DirectUploadSessionPort sessions,
@@ -65,7 +66,8 @@ public class DirectUploadService implements DirectUploadUseCase {
         Duration resultLifetime,
         CreateMediaValidationUseCase validator,
         boolean acceptingNewUploads,
-        boolean memberProfileEnabled
+        boolean memberProfileEnabled,
+        boolean petProfileEnabled
     ) {
         this.sessions = sessions;
         this.signer = signer;
@@ -80,6 +82,7 @@ public class DirectUploadService implements DirectUploadUseCase {
         this.validator = validator;
         this.acceptingNewUploads = acceptingNewUploads;
         this.memberProfileEnabled = memberProfileEnabled;
+        this.petProfileEnabled = petProfileEnabled;
         if (urlLifetime.compareTo(sessionLifetime) > 0 || urlLifetime.compareTo(Duration.ofDays(7)) > 0) {
             throw new IllegalArgumentException("direct upload URL lifetime exceeds the supported limit");
         }
@@ -103,7 +106,6 @@ public class DirectUploadService implements DirectUploadUseCase {
         MediaType type = validateStart(request);
         Instant now = now();
         UUID uploadId = UUID.randomUUID();
-        boolean memberProfile = request.getUsage() == MediaUsage.MEMBER_PROFILE;
         var proposed = new DirectUploadSession(
             uploadId,
             request.getUploaderId(),
@@ -121,7 +123,11 @@ public class DirectUploadService implements DirectUploadUseCase {
             false,
             request.getUsage()
         );
-        boolean acceptsUsage = !memberProfile || memberProfileEnabled;
+        boolean acceptsUsage = switch (request.getUsage()) {
+            case MEMBER_PROFILE -> memberProfileEnabled;
+            case PET_PROFILE -> petProfileEnabled;
+            default -> true;
+        };
         boolean created = acceptingNewUploads && acceptsUsage && sessions.insert(proposed);
         DirectUploadSession session = created
             ? proposed
@@ -312,7 +318,8 @@ public class DirectUploadService implements DirectUploadUseCase {
         }
         UploadJobValidator.validateIdempotencyKey(request.getIdempotencyKey());
         UploadJobValidator.validateFileName(request.getFileName());
-        if (request.getUsage() != MediaUsage.POST_ATTACHMENT && request.getUsage() != MediaUsage.MEMBER_PROFILE) {
+        if (request.getUsage() != MediaUsage.POST_ATTACHMENT && request.getUsage() != MediaUsage.MEMBER_PROFILE
+            && request.getUsage() != MediaUsage.PET_PROFILE) {
             throw new BusinessException(ErrorCode.UNSUPPORTED_USAGE);
         }
         MediaType extension = MediaType.fromFilename(request.getFileName());
