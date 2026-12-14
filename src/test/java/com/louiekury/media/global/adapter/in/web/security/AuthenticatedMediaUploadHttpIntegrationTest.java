@@ -805,6 +805,73 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         assertEquals(Map.of(MEDIA_ID, POST_ID), ATTACHMENTS);
     }
 
+    @Test
+    @DisplayName("최종 목록 교체도 게시판 서비스 토큰과 기존 첨부 권한을 요구한다")
+    void rejectsUnauthenticatedAndUnauthorizedAttachmentReplacement() throws Exception {
+        String body = replacementBody("[]");
+        URI server = serverUri(context);
+        var missing = send(replacementRequest(server, POST_ID, body));
+        var wrongScope = send(
+            replacementRequest(server, POST_ID, body)
+                .header("X-Internal-Token", boardServiceToken("board-service", "profiles:create"))
+        );
+        var wrongCaller = send(
+            replacementRequest(server, POST_ID, body)
+                .header("X-Internal-Token", boardServiceToken("member-service", "post-attachments:link"))
+        );
+        assertAll(
+            () -> assertEquals(401, missing.statusCode(), missing.body()),
+            () -> assertEquals(403, wrongScope.statusCode(), wrongScope.body()),
+            () -> assertEquals(403, wrongCaller.statusCode(), wrongCaller.body())
+        );
+        assertEquals(0, ATTACHMENT_ATTEMPTS.get());
+    }
+
+    @Test
+    @DisplayName("최종 목록의 누락, null, 중복, 잘못된 식별자와 최대 개수 초과를 거절한다")
+    void rejectsMalformedAttachmentReplacementRequests() throws Exception {
+        String token = boardServiceToken("board-service", "post-attachments:link");
+        String mediaId = "\"" + MEDIA_ID + "\"";
+        String duplicate = "[" + mediaId + ",\"" + MEDIA_ID.toString().toUpperCase(java.util.Locale.ROOT) + "\"]";
+        String tooMany = java.util.stream.IntStream
+            .range(0, 6)
+            .mapToObj(index -> "\"" + new UUID(0, index) + "\"")
+            .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+        for (String body : List
+            .of(
+                "{}",
+                "{\"mediaIds\":[]}",
+                "{\"uploaderId\":\"" + ACCOUNT_ID + "\"}",
+                replacementBody("null"),
+                replacementBody("[null]"),
+                replacementBody("[\"invalid\"]"),
+                replacementBody(duplicate),
+                replacementBody(tooMany)
+            )) {
+            var response = send(
+                replacementRequest(serverUri(context), POST_ID, body).header("X-Internal-Token", token)
+            );
+            assertEquals(400, response.statusCode(), body + " → " + response.body());
+            assertEquals(
+                "INVALID_UPLOAD_INPUT",
+                JsonMapper.builder().build().readTree(response.body()).path("code").asString()
+            );
+        }
+        assertEquals(0, ATTACHMENT_ATTEMPTS.get());
+    }
+
+    private static HttpRequest.Builder replacementRequest(URI server, UUID postId, String body) {
+        return HttpRequest
+            .newBuilder(server.resolve("/api/internal/posts/" + postId + "/attachments"))
+            .timeout(Duration.ofSeconds(8))
+            .header("Content-Type", "application/json")
+            .PUT(HttpRequest.BodyPublishers.ofString(body));
+    }
+
+    private static String replacementBody(String mediaIdsJson) {
+        return "{\"uploaderId\":\"" + ACCOUNT_ID + "\",\"mediaIds\":" + mediaIdsJson + "}";
+    }
+
     private static String attachmentBody(UUID mediaId, UUID uploaderId) {
         return "{\"mediaId\":\"%s\",\"uploaderId\":\"%s\"}".formatted(mediaId, uploaderId);
     }
