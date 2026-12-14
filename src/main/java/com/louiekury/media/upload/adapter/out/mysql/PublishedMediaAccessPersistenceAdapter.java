@@ -6,12 +6,15 @@ import com.louiekury.media.shared.MediaUsage;
 import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaAccessRow;
 import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaJpaRepository;
 import com.louiekury.media.upload.application.model.MediaAccessEntry;
+import com.louiekury.media.upload.application.model.PostAttachmentState;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
+import com.louiekury.media.upload.application.port.out.SyncPostAttachmentsPort;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -20,7 +23,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Component
-public class PublishedMediaAccessPersistenceAdapter implements MediaAccessStorePort {
+public class PublishedMediaAccessPersistenceAdapter implements MediaAccessStorePort, SyncPostAttachmentsPort {
     private final PublishedMediaJpaRepository repository;
     private final Clock clock;
 
@@ -53,6 +56,7 @@ public class PublishedMediaAccessPersistenceAdapter implements MediaAccessStoreP
     @Override
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void attachPost(UUID mediaId, UUID uploaderId, UUID postId) {
+        repository.lockPostAttachments(postId.toString());
         attach(mediaId, uploaderId, postId, "POST", MediaUsage.POST_ATTACHMENT);
     }
 
@@ -75,12 +79,64 @@ public class PublishedMediaAccessPersistenceAdapter implements MediaAccessStoreP
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
         if (row.getTargetType() == null) {
-            repository
-                .insertAttachment(row.getId(), UUID.randomUUID().toString(), targetType, targetId.toString(), now());
+            if ("POST".equals(targetType)) {
+                addPostAttachment(targetId, row.getId(), repository.nextPostAttachmentOrder(targetId.toString()));
+            } else {
+                repository
+                    .insertAttachment(
+                        row.getId(),
+                        UUID.randomUUID().toString(),
+                        targetType,
+                        targetId.toString(),
+                        now()
+                    );
+            }
         } else if (!targetType.equals(row.getTargetType()) || !targetId.toString().equals(row.getTargetId())) {
             throw new BusinessException(ErrorCode.MEDIA_IN_USE);
         }
         return row;
+    }
+
+    @Override
+    public List<UUID> lockPostAttachments(UUID postId) {
+        String postUuid = postId.toString();
+        repository.lockPostAttachments(postUuid);
+        return repository.findCurrentPostAttachmentIds(postUuid).stream().map(UUID::fromString).toList();
+    }
+
+    @Override
+    public Optional<PostAttachmentState> lockMedia(UUID mediaId) {
+        return repository
+            .lockMediaId(mediaId.toString())
+            .flatMap(repository::findLockedPostAttachmentMedia)
+            .map(
+                row -> new PostAttachmentState(
+                    row.getId(),
+                    UUID.fromString(row.getUploaderId()),
+                    row.getAbandonedAt() == null && row.getDeletedAt() == null,
+                    MediaUsage.POST_ATTACHMENT.name().equals(row.getMediaUsage()) ? MediaUsage.POST_ATTACHMENT : null,
+                    row.getTargetType(),
+                    row.getTargetId() == null ? null : UUID.fromString(row.getTargetId()),
+                    row.getSortOrder()
+                )
+            );
+    }
+
+    @Override
+    public void retirePostAttachment(UUID postId, long mediaId) {
+        repository.deletePostAttachment(postId.toString(), mediaId);
+        // Keep the original while retention and safe deletion eligibility are unknown.
+        repository.markAbandoned(mediaId, now());
+    }
+
+    @Override
+    public void addPostAttachment(UUID postId, long mediaId, long sortOrder) {
+        repository.insertPostAttachment(mediaId, UUID.randomUUID().toString(), postId.toString(), sortOrder, now());
+    }
+
+    @Override
+    public void reorderPostAttachment(UUID postId, long mediaId, long sortOrder) {
+        repository.reorderPostAttachment(postId.toString(), mediaId, sortOrder);
     }
 
     private PublishedMediaAccessRow lockOwned(UUID mediaId, UUID uploaderId) {
