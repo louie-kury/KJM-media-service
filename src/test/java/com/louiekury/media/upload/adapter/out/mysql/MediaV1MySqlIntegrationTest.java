@@ -85,7 +85,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MediaV1MySqlIntegrationTest {
     private static final Path SCRIPTS = Path.of("deploy/sql/media-v1");
-    private static final String SINGLE_WRITE = "--media.direct-upload.single-write-enabled=true";
     private static final String PROFILE_WRITE = "--media.direct-upload.member-profile-enabled=true";
     private static final UUID OWNER = UUID.fromString("00000000-0000-0000-0000-000000000042");
     private static final UUID OLD_MEDIA = UUID.fromString("00000000-0000-0000-0000-000000000041");
@@ -231,10 +230,10 @@ class MediaV1MySqlIntegrationTest {
                 );
                 assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT, conflict.getErrorCode());
 
-                storage.objects.put("direct-upload-candidates/" + uploadId, PNG);
+                storage.objects.put(uploadKey(start.getUploadUrl()), PNG);
                 var entered = new CountDownLatch(1);
                 var release = new CountDownLatch(1);
-                storage.beforeWrite = key -> {
+                storage.beforeRead = key -> {
                     entered.countDown();
                     await(release);
                 };
@@ -251,8 +250,8 @@ class MediaV1MySqlIntegrationTest {
                     release.countDown();
 
                     UUID result = first.get(10, TimeUnit.SECONDS);
-                    storage.beforeWrite = key -> {
-                        throw new AssertionError("이미 완료한 파일을 다시 쓰려고 했습니다");
+                    storage.beforeRead = key -> {
+                        throw new AssertionError("이미 완료한 파일을 다시 읽으려고 했습니다");
                     };
                     assertEquals(result, direct.complete(OWNER, uploadId).orElseThrow().getMediaId());
                     assertEquals(1L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
@@ -269,28 +268,38 @@ class MediaV1MySqlIntegrationTest {
     }
 
     @Test
-    @DisplayName("V1 적용 전에 발급한 주소는 발급 중단 중에도 같은 키로 재발급하고 완료한다")
-    void v1SingleWriteKeepsOldSessionUsableWhileIssuanceIsPaused() throws Exception {
+    @DisplayName("구 완료 세션은 같은 미디어와 파일을 읽고 구 미완료 세션은 더 이상 쓰지 않는다")
+    void keepsCompletedLegacyMediaReadableAndRejectsLegacyPendingSession() throws Exception {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
-            var originalRequest = request(OWNER, "legacy-before-single-write", "upload.png");
-            UUID uploadId = UUID.randomUUID();
-            String originalKey = "direct-upload-candidates/" + uploadId;
-            seedLegacyDirectSession(db, uploadId);
-
+            UUID pendingId = UUID.randomUUID();
+            UUID completedId = UUID.randomUUID();
+            UUID legacyMediaId = UUID.randomUUID();
+            String legacyKey = "direct-upload-final/" + completedId;
+            seedLegacyDirectSession(db, pendingId);
             run(db, "04-direct-upload-single-write.sql");
             run(db, "05-direct-upload-usage.sql");
+            seedCompletedLegacyDirectUpload(db, completedId, legacyMediaId, legacyKey);
+
             try (var storage = new MemoryStorage();
-                var app = openApplication(
-                    db.getCatalog(),
-                    storage,
-                    SINGLE_WRITE,
-                    "--media.direct-upload.accept-new=false"
-                )) {
+                var app = openApplication(db.getCatalog(), storage, "--media.direct-upload.accept-new=false")) {
                 var direct = app.getBean(DirectUploadUseCase.class);
-                var replay = direct.start(originalRequest);
-                assertEquals(uploadId, replay.getUploadId());
-                assertEquals(originalKey, uploadKey(replay.getUploadUrl()));
+                storage.objects.put(legacyKey, PNG);
+                storage.beforeWrite = ignored -> {
+                    throw new AssertionError("구 세션에서 서버 PUT이 호출됐습니다");
+                };
+
+                assertEquals(
+                    ErrorCode.DIRECT_UPLOAD_EXPIRED,
+                    assertThrows(
+                        BusinessException.class,
+                        () -> direct.start(request(OWNER, "legacy-before-single-write", "upload.png"))
+                    ).getErrorCode()
+                );
+                assertEquals(
+                    ErrorCode.DIRECT_UPLOAD_EXPIRED,
+                    assertThrows(BusinessException.class, () -> direct.complete(OWNER, pendingId)).getErrorCode()
+                );
                 assertEquals(
                     ErrorCode.STORAGE_UNAVAILABLE,
                     assertThrows(
@@ -298,14 +307,14 @@ class MediaV1MySqlIntegrationTest {
                         () -> direct.start(request(OWNER, "paused-new-session", "upload.png"))
                     ).getErrorCode()
                 );
-                assertEquals(1L, count(db, "SELECT COUNT(*) FROM direct_upload_session"));
+                assertEquals(legacyMediaId, direct.complete(OWNER, completedId).orElseThrow().getMediaId());
 
-                storage.objects.put(originalKey, PNG);
-                UUID mediaId = direct.complete(OWNER, uploadId).orElseThrow().getMediaId();
-
-                assertEquals(mediaId, direct.complete(OWNER, uploadId).orElseThrow().getMediaId());
-                assertArrayEquals(PNG, storage.objects.get("direct-upload-final/" + uploadId));
-                assertEquals(1L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
+                var found = app.getBean(GetPublishedMediaUseCase.class).getPublishedMedia(legacyMediaId, OWNER);
+                assertEquals(legacyKey, found.getObjectKey());
+                try (var file = storage.getMediaObject(found.getObjectKey())) {
+                    assertArrayEquals(PNG, file.readAllBytes());
+                }
+                assertEquals(1, storage.objects.size());
             }
         });
     }
@@ -577,7 +586,7 @@ class MediaV1MySqlIntegrationTest {
             run(db, "04-direct-upload-single-write.sql");
             run(db, "04-direct-upload-single-write.sql");
             run(db, "05-direct-upload-usage.sql");
-            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
                 var uploadRequest = request(OWNER, "single-write-replay", "upload.png");
                 var started = direct.start(uploadRequest);
@@ -628,7 +637,6 @@ class MediaV1MySqlIntegrationTest {
                 var app = openApplication(
                     db.getCatalog(),
                     storage,
-                    SINGLE_WRITE,
                     "--media.direct-upload.session-lifetime=2m",
                     "--media.direct-upload.url-lifetime=1m"
                 )) {
@@ -674,7 +682,7 @@ class MediaV1MySqlIntegrationTest {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
             run(db, "05-direct-upload-usage.sql");
-            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
                 var started = direct.start(request(OWNER, "cleanup-wins", "upload.png"));
                 UUID uploadId = started.getUploadId();
@@ -706,7 +714,7 @@ class MediaV1MySqlIntegrationTest {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
             run(db, "05-direct-upload-usage.sql");
-            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
                 var started = direct.start(request(OWNER, "delete-retry", "upload.png"));
                 String key = uploadKey(started.getUploadUrl());
@@ -744,7 +752,7 @@ class MediaV1MySqlIntegrationTest {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
             run(db, "05-direct-upload-usage.sql");
-            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
                 var keys = new ArrayList<String>();
                 Instant afterGrace = Instant.EPOCH;
@@ -780,7 +788,7 @@ class MediaV1MySqlIntegrationTest {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
             run(db, "05-direct-upload-usage.sql");
-            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage, SINGLE_WRITE)) {
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
                 var started = direct.start(request(OWNER, "uncertain-delete", "upload.png"));
                 String key = uploadKey(started.getUploadUrl());
@@ -816,35 +824,28 @@ class MediaV1MySqlIntegrationTest {
             rejectMediaInsert(db);
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var direct = app.getBean(DirectUploadUseCase.class);
-                UUID uploadId = direct.start(request(OWNER, "rollback", "upload.png")).getUploadId();
-                String candidateKey = "direct-upload-candidates/" + uploadId;
-                String finalKey = "direct-upload-final/" + uploadId;
-                storage.objects.put(candidateKey, PNG);
+                var started = direct.start(request(OWNER, "rollback", "upload.png"));
+                UUID uploadId = started.getUploadId();
+                String objectKey = uploadKey(started.getUploadUrl());
+                storage.objects.put(objectKey, PNG);
+                storage.beforeWrite = ignored -> {
+                    throw new AssertionError("DB 등록 재시도에서 서버 PUT이 호출됐습니다");
+                };
 
                 assertThrows(DataAccessException.class, () -> direct.complete(OWNER, uploadId));
 
-                assertArrayEquals(PNG, storage.objects.get(finalKey));
+                assertArrayEquals(PNG, storage.objects.get(objectKey));
                 assertEquals(0L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
                 assertEquals(
                     0L,
                     count(db, "SELECT COUNT(*) FROM direct_upload_session WHERE completed_at IS NOT NULL")
                 );
                 execute(db, "DROP TRIGGER reject_publication");
-                byte[] changedCandidate = PNG.clone();
-                changedCandidate[changedCandidate.length - 1]++;
-                storage.objects.put(candidateKey, changedCandidate);
-                assertEquals(
-                    ErrorCode.STORAGE_KEY_CONFLICT,
-                    assertThrows(BusinessException.class, () -> direct.complete(OWNER, uploadId)).getErrorCode()
-                );
-                assertEquals(0L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
-
-                storage.objects.put(candidateKey, PNG);
                 UUID mediaId = direct.complete(OWNER, uploadId).orElseThrow().getMediaId();
                 assertEquals(mediaId, direct.complete(OWNER, uploadId).orElseThrow().getMediaId());
                 assertEquals(1L, count(db, "SELECT COUNT(*) FROM media WHERE direct_upload_uuid IS NOT NULL"));
-                assertEquals(2, storage.objects.size());
-                assertArrayEquals(PNG, storage.objects.get(finalKey));
+                assertEquals(1, storage.objects.size());
+                assertArrayEquals(PNG, storage.objects.get(objectKey));
             }
         });
     }
@@ -1051,6 +1052,33 @@ class MediaV1MySqlIntegrationTest {
             statement.setString(2, OWNER.toString());
             statement.setLong(3, PNG.length);
             statement.executeUpdate();
+        }
+    }
+
+    private static void seedCompletedLegacyDirectUpload(Connection db, UUID uploadId, UUID mediaId, String objectKey)
+        throws Exception {
+        try (var session = db.prepareStatement("""
+            INSERT INTO direct_upload_session (upload_uuid, uploader_uuid, idempotency_key, file_name, content_type,
+                size_bytes, created_at, expires_at, completed_at)
+            VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), 'legacy-completed', 'upload.png', 'image/png', ?,
+                UTC_TIMESTAMP(6) - INTERVAL 30 MINUTE, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6) - INTERVAL 5 MINUTE)
+            """); var media = db.prepareStatement("""
+            INSERT INTO media (uuid, uploader_uuid, object_key, media_usage, file_name, content_type,
+                file_size, created_at, updated_at, direct_upload_uuid, checksum_sha256)
+            VALUES (?, ?, ?, 'POST_ATTACHMENT', 'upload.png', 'image/png', ?,
+                UTC_TIMESTAMP(6) - INTERVAL 5 MINUTE, UTC_TIMESTAMP(6) - INTERVAL 5 MINUTE, UUID_TO_BIN(?), ?)
+            """)) {
+            session.setString(1, uploadId.toString());
+            session.setString(2, OWNER.toString());
+            session.setLong(3, PNG.length);
+            session.executeUpdate();
+            media.setString(1, mediaId.toString());
+            media.setString(2, OWNER.toString());
+            media.setBytes(3, objectKey.getBytes(StandardCharsets.UTF_8));
+            media.setLong(4, PNG.length);
+            media.setString(5, uploadId.toString());
+            media.setBytes(6, MessageDigest.getInstance("SHA-256").digest(PNG));
+            media.executeUpdate();
         }
     }
 

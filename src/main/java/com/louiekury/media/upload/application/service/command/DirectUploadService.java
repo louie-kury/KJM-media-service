@@ -4,8 +4,6 @@ import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.shared.MediaType;
 import com.louiekury.media.shared.MediaUsage;
-import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
-import com.louiekury.media.storage.application.port.in.dto.CreateMediaStorageRequestDto;
 import com.louiekury.media.storage.application.port.in.dto.CreateMediaStorageResultDto;
 import com.louiekury.media.storage.application.port.in.query.GetMediaObjectUseCase;
 import com.louiekury.media.upload.application.UploadJobValidator;
@@ -37,14 +35,11 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 public class DirectUploadService implements DirectUploadUseCase {
-    private static final String CANDIDATES = "direct-upload-candidates/";
-    private static final String FINAL_OBJECTS = "direct-upload-final/";
-    private static final String SINGLE_WRITE_OBJECTS = "direct-upload-objects/";
+    private static final String DIRECT_UPLOAD_OBJECTS = "direct-upload-objects/";
 
     private final DirectUploadSessionPort sessions;
     private final PresignDirectUploadPort signer;
     private final GetMediaObjectUseCase objects;
-    private final CreateMediaStorageUseCase storage;
     private final PublishDirectMediaPort media;
     private final Clock clock;
     private final String keyPrefix;
@@ -53,7 +48,6 @@ public class DirectUploadService implements DirectUploadUseCase {
     private final Duration completionLease;
     private final Duration resultLifetime;
     private final CreateMediaValidationUseCase validator;
-    private final boolean singleWriteEnabled;
     private final boolean acceptingNewUploads;
     private final boolean memberProfileEnabled;
 
@@ -61,7 +55,6 @@ public class DirectUploadService implements DirectUploadUseCase {
         DirectUploadSessionPort sessions,
         PresignDirectUploadPort signer,
         GetMediaObjectUseCase objects,
-        CreateMediaStorageUseCase storage,
         PublishDirectMediaPort media,
         Clock clock,
         String keyPrefix,
@@ -70,14 +63,12 @@ public class DirectUploadService implements DirectUploadUseCase {
         Duration completionLease,
         Duration resultLifetime,
         CreateMediaValidationUseCase validator,
-        boolean singleWriteEnabled,
         boolean acceptingNewUploads,
         boolean memberProfileEnabled
     ) {
         this.sessions = sessions;
         this.signer = signer;
         this.objects = objects;
-        this.storage = storage;
         this.media = media;
         this.clock = clock;
         this.keyPrefix = keyPrefix.isEmpty() ? "" : keyPrefix.replaceFirst("/+\\z", "") + "/";
@@ -86,26 +77,28 @@ public class DirectUploadService implements DirectUploadUseCase {
         this.completionLease = positiveSeconds(completionLease);
         this.resultLifetime = positiveSeconds(resultLifetime);
         this.validator = validator;
-        this.singleWriteEnabled = singleWriteEnabled;
         this.acceptingNewUploads = acceptingNewUploads;
         this.memberProfileEnabled = memberProfileEnabled;
         if (urlLifetime.compareTo(sessionLifetime) > 0 || urlLifetime.compareTo(Duration.ofDays(7)) > 0) {
             throw new IllegalArgumentException("direct upload URL lifetime exceeds the supported limit");
         }
         UUID example = new UUID(0, 0);
-        UploadJobValidator.validateObjectKey(candidateKey(example));
-        UploadJobValidator.validateObjectKey(finalKey(example));
-        UploadJobValidator.validateObjectKey(singleWriteKey(example));
-    }
-
-    @Override
-    public boolean hasSession(UUID uploaderId, String idempotencyKey) {
-        UploadJobValidator.validateIdempotencyKey(idempotencyKey);
-        return sessions.findByRequest(uploaderId, idempotencyKey).isPresent();
+        UploadJobValidator.validateObjectKey(directUploadKey(example));
     }
 
     @Override
     public DirectUploadStartResultDto start(DirectUploadStartRequestDto request) {
+        if (request == null || request.getUploaderId() == null) {
+            throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT);
+        }
+        Optional<DirectUploadSession> existingSession = Optional.empty();
+        if (!acceptingNewUploads) {
+            UploadJobValidator.validateIdempotencyKey(request.getIdempotencyKey());
+            existingSession = sessions.findByRequest(request.getUploaderId(), request.getIdempotencyKey());
+            if (existingSession.isEmpty()) {
+                throw new BusinessException(ErrorCode.STORAGE_UNAVAILABLE);
+            }
+        }
         MediaType type = validateStart(request);
         Instant now = now();
         UUID uploadId = UUID.randomUUID();
@@ -123,7 +116,7 @@ public class DirectUploadService implements DirectUploadUseCase {
             null,
             null,
             null,
-            memberProfile || singleWriteEnabled ? singleWriteKey(uploadId) : null,
+            directUploadKey(uploadId),
             false,
             request.getUsage()
         );
@@ -131,8 +124,8 @@ public class DirectUploadService implements DirectUploadUseCase {
         boolean created = acceptingNewUploads && acceptsUsage && sessions.insert(proposed);
         DirectUploadSession session = created
             ? proposed
-            : sessions
-                .findByRequest(request.getUploaderId(), request.getIdempotencyKey())
+            : existingSession
+                .or(() -> sessions.findByRequest(request.getUploaderId(), request.getIdempotencyKey()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.STORAGE_UNAVAILABLE));
         if (!session.getFileName().equals(proposed.getFileName()) || session.getSizeBytes() != proposed.getSizeBytes()
             || !session.getContentType().equals(proposed.getContentType())
@@ -165,12 +158,12 @@ public class DirectUploadService implements DirectUploadUseCase {
         if (seconds < 1) {
             return startResult(session, null, null, created);
         }
-        String url = signer.presignPut(uploadKey(session), session.getSizeBytes(), Duration.ofSeconds(seconds));
+        String url = signer.presignPut(session.getObjectKey(), session.getSizeBytes(), Duration.ofSeconds(seconds));
         return startResult(session, url, signingAt.plusSeconds(seconds), created);
     }
 
     private static void requireUnexpired(DirectUploadSession session, Instant now) {
-        if (session.isCleanupStarted() || !now.isBefore(session.getExpiresAt())) {
+        if (session.getObjectKey() == null || session.isCleanupStarted() || !now.isBefore(session.getExpiresAt())) {
             throw new BusinessException(ErrorCode.DIRECT_UPLOAD_EXPIRED);
         }
     }
@@ -192,13 +185,10 @@ public class DirectUploadService implements DirectUploadUseCase {
             return afterLostClaim(uploaderId, uploadId);
         }
         try {
-            CreateMediaStorageResultDto stored = storeCandidate(session, token);
+            CreateMediaStorageResultDto stored = inspectCandidate(session);
             var published = media.completeDirectUpload(session, token, stored, now());
             return published.isPresent() ? published : afterLostClaim(uploaderId, uploadId);
         } catch (BusinessException error) {
-            if (error.getErrorCode() == ErrorCode.DIRECT_UPLOAD_IN_PROGRESS) {
-                return afterLostClaim(uploaderId, uploadId);
-            }
             if (isFileRejection(error.getErrorCode())) {
                 sessions.reject(uploadId, token, error.getErrorCode());
             }
@@ -224,21 +214,9 @@ public class DirectUploadService implements DirectUploadUseCase {
         return media.findDirectUpload(uploadId).orElseThrow(() -> new BusinessException(ErrorCode.STORAGE_UNAVAILABLE));
     }
 
-    private CreateMediaStorageResultDto storeCandidate(DirectUploadSession session, UUID token) {
+    private CreateMediaStorageResultDto inspectCandidate(DirectUploadSession session) {
         try (InputStream input = candidate(session)) {
-            if (session.getObjectKey() != null) {
-                return inspectUploadedObject(session, input);
-            }
-            var request = CreateMediaStorageRequestDto
-                .of(
-                    session.getUsage(),
-                    session.getFileName(),
-                    session.getContentType(),
-                    input,
-                    finalKey(session.getId())
-                );
-            return storage
-                .createMediaStorageForPublication(request, snapshot -> refreshForStorage(session, token, snapshot));
+            return inspectUploadedObject(session, input);
         } catch (NoSuchAlgorithmException failure) {
             throw new IllegalStateException("Missing required SHA-256 algorithm", failure);
         } catch (IOException failure) {
@@ -270,16 +248,6 @@ public class DirectUploadService implements DirectUploadUseCase {
             );
     }
 
-    private void refreshForStorage(DirectUploadSession session, UUID token, CreateMediaStorageResultDto snapshot) {
-        if (snapshot.getSizeBytes() != session.getSizeBytes()) {
-            throw new BusinessException(ErrorCode.DIRECT_UPLOAD_SIZE_MISMATCH);
-        }
-        Instant now = now();
-        if (!sessions.refresh(session.getId(), token, now, now.plus(completionLease))) {
-            throw new BusinessException(ErrorCode.DIRECT_UPLOAD_IN_PROGRESS);
-        }
-    }
-
     private DirectUploadSession ownedSession(UUID uploaderId, UUID uploadId) {
         return sessions
             .findById(uploadId)
@@ -289,7 +257,7 @@ public class DirectUploadService implements DirectUploadUseCase {
 
     private InputStream candidate(DirectUploadSession session) {
         try {
-            return objects.getMediaObject(uploadKey(session));
+            return objects.getMediaObject(session.getObjectKey());
         } catch (BusinessException error) {
             if (error.getErrorCode() == ErrorCode.NOT_FOUND) {
                 throw new BusinessException(ErrorCode.DIRECT_UPLOAD_NOT_READY);
@@ -325,7 +293,8 @@ public class DirectUploadService implements DirectUploadUseCase {
     }
 
     private static boolean processing(DirectUploadSession session, Instant now) {
-        return session.getLeaseUntil() != null && now.isBefore(session.getLeaseUntil());
+        return session.getObjectKey() != null && session.getLeaseUntil() != null
+            && now.isBefore(session.getLeaseUntil());
     }
 
     private static boolean isFileRejection(ErrorCode error) {
@@ -337,8 +306,7 @@ public class DirectUploadService implements DirectUploadUseCase {
     }
 
     private static MediaType validateStart(DirectUploadStartRequestDto request) {
-        if (request == null || request.getUploaderId() == null || request.getFileSize() == null
-            || request.getFileSize() <= 0) {
+        if (request.getFileSize() == null || request.getFileSize() <= 0) {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT);
         }
         UploadJobValidator.validateIdempotencyKey(request.getIdempotencyKey());
@@ -376,20 +344,8 @@ public class DirectUploadService implements DirectUploadUseCase {
         return duration;
     }
 
-    private String candidateKey(UUID id) {
-        return keyPrefix + CANDIDATES + id;
-    }
-
-    private String finalKey(UUID id) {
-        return keyPrefix + FINAL_OBJECTS + id;
-    }
-
-    private String singleWriteKey(UUID id) {
-        return keyPrefix + SINGLE_WRITE_OBJECTS + id;
-    }
-
-    private String uploadKey(DirectUploadSession session) {
-        return session.getObjectKey() == null ? candidateKey(session.getId()) : session.getObjectKey();
+    private String directUploadKey(UUID id) {
+        return keyPrefix + DIRECT_UPLOAD_OBJECTS + id;
     }
 
     private Instant now() {
