@@ -106,7 +106,11 @@ Gateway가 전달한 `X-Account-Id`와 `X-Internal-Token`은 각각 하나여야
 
 ## 반려동물 프로필 사진
 
-기존 미디어 DB에 `05-direct-upload-usage.sql`을 적용한 상태에서 `deploy/sql/media-v1/08-pet-profile-upload-usage.sql`을 적용합니다. 기존 컬럼을 그대로 사용하며 PET_PROFILE 단일 저장 세션을 허용합니다. 08은 재실행할 수 있습니다. 이미 08을 적용한 DB에서 구 제약을 기준으로 검사하는 05를 다시 실행하지 않습니다. 모든 Media 인스턴스에서 PET_PROFILE 세션 완료가 가능한 시점에 `MEDIA_DIRECT_UPLOAD_ENABLED=true`, `MEDIA_DIRECT_UPLOAD_PET_PROFILE_ENABLED=true`로 신규 발급을 엽니다.
+기존 미디어 DB에 `05-direct-upload-usage.sql`을 적용한 상태에서 `deploy/sql/media-v1/08-pet-profile-upload-usage.sql`을 적용합니다. 기존 컬럼을 그대로 사용하며 PET_PROFILE 단일 저장 세션을 허용합니다. 08은 재실행할 수 있습니다. 이미 08을 적용한 DB에서 구 제약을 기준으로 검사하는 05를 다시 실행하지 않습니다.
+
+1. 개발 배포에서는 `MEDIA_DIRECT_UPLOAD_PET_PROFILE_ENABLED=false`를 유지합니다. 기존 회원 사진 발급 설정은 그대로 둡니다.
+2. [Pet #73](https://github.com/louie-kury/JYJ-pet-service/issues/73)의 내부 API와 모든 Media 인스턴스를 배포합니다. 두 컨테이너에 같은 환경의 키가 주입됐는지 확인하고, Pet→Media와 Media→Pet 양방향 내부 API 인증을 검증합니다.
+3. 두 서비스가 준비되면 `MEDIA_DIRECT_UPLOAD_ENABLED=true`와 `MEDIA_DIRECT_UPLOAD_PET_PROFILE_ENABLED=true`로 개발 배포합니다. 사진 등록·교체·제거와 이전 URL 차단까지 검증한 후 운영에서도 같은 순서로 적용합니다.
 
 Pet과 Media의 직접 호출은 양쪽에 별도 주입한 `PET_MEDIA_JWT_SECRET`을 사용합니다. Media의 `PET_SERVICE_URL` 기본값은 `http://pet-service:8080`입니다. Media는 파일 응답 전에 Pet의 현재 사진과 조회자의 소유권을 확인합니다. 권한 확인 실패 시 사진을 제공하지 않습니다.
 
