@@ -65,28 +65,12 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
     }
 
     @Override
-    public CreateMediaStorageResultDto createMediaStorageForPublication(
-        CreateMediaStorageRequestDto command,
-        Consumer<CreateMediaStorageResultDto> beforePut
-    ) {
-        return createForPublication(command, beforePut, Publication.DIRECT);
-    }
-
-    @Override
     public CreateMediaStorageResultDto createMultipartMediaStorageForPublication(
         CreateMediaStorageRequestDto command,
         Consumer<CreateMediaStorageResultDto> beforePut
     ) {
-        return createForPublication(command, beforePut, Publication.MULTIPART);
-    }
-
-    private CreateMediaStorageResultDto createForPublication(
-        CreateMediaStorageRequestDto command,
-        Consumer<CreateMediaStorageResultDto> beforePut,
-        Publication publication
-    ) {
         try {
-            return createMediaStorage(command, beforePut, publication);
+            return createMediaStorage(command, beforePut, Publication.MULTIPART);
         } catch (StoredCleanupException failure) {
             LOG.warn("Temporary upload file cleanup failed after storage was confirmed", failure);
             return failure.getStorageResult();
@@ -261,7 +245,6 @@ public class CreateMediaStorageService implements CreateMediaStorageUseCase {
 
     private enum Publication {
         NONE,
-        DIRECT,
         MULTIPART
     }
 

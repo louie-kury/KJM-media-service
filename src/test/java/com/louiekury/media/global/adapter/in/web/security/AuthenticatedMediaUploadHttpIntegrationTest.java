@@ -348,16 +348,6 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         }
 
         @Override
-        public synchronized boolean refresh(UUID id, UUID token, Instant now, Instant until) {
-            var value = sessions.get(id);
-            if (value == null || !token.equals(value.getLeaseToken()) || !value.getLeaseUntil().isAfter(now)) {
-                return false;
-            }
-            sessions.put(id, withStatus(value, token, until, null, null));
-            return true;
-        }
-
-        @Override
         public synchronized void release(UUID id, UUID token) {
             var value = sessions.get(id);
             if (value != null && token.equals(value.getLeaseToken())) {
@@ -557,7 +547,6 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     @DisplayName("한 번 저장의 완료 응답과 재호출은 같은 ID와 파일 URL이며 서버 저장은 없다")
     void replaysSingleWriteHttpResultWithoutServerPut() throws Exception {
         try (var server = openMediaHttpServer(
-            "--media.direct-upload.single-write-enabled=true",
             "--media.security.internal-token-secret=" + GatewayTestToken.TEST_SECRET
         )) {
             URI uploads = serverUri(server).resolve("/api/media/uploads");
@@ -1202,11 +1191,11 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         assertEquals(200, repeated.statusCode(), repeated.body());
         var mapper = JsonMapper.builder().build();
         assertEquals(mapper.readTree(first.body()).path("data"), mapper.readTree(repeated.body()).path("data"));
-        assertEquals(1, FINAL_WRITES.get());
+        assertEquals(0, FINAL_WRITES.get());
     }
 
     @Test
-    @DisplayName("최종 파일 저장 후 DB 등록이 실패하고 세션이 만료되면 복구하지 않고 410을 반환한다")
+    @DisplayName("업로드한 파일의 DB 등록이 실패하고 세션이 만료되면 복구하지 않고 410을 반환한다")
     void rejectsExpiredSessionAfterUncommittedPublication() throws Exception {
         UUID uploadId = startDirectUpload("direct-uncommitted");
         String candidate = CANDIDATE_KEY.get();
@@ -1215,7 +1204,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
 
         var interrupted = send(authenticated(completeDirectUploadRequest(uploadId)));
         assertEquals(503, interrupted.statusCode(), interrupted.body());
-        assertEquals(1, FINAL_WRITES.get());
+        assertEquals(0, FINAL_WRITES.get());
         assertNull(DIRECT_RESULTS.get(uploadId));
         DIRECT_SESSIONS.expireWithStaleLease(uploadId);
         DIRECT_OBJECTS.remove(candidate);
@@ -1224,7 +1213,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         var expired = send(authenticated(completeDirectUploadRequest(uploadId)));
         assertEquals(410, expired.statusCode(), expired.body());
         assertEquals(readsBeforeRetry, OBJECT_READS.get());
-        assertEquals(1, FINAL_WRITES.get());
+        assertEquals(0, FINAL_WRITES.get());
     }
 
     @Test

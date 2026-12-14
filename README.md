@@ -82,24 +82,25 @@ Gateway가 전달한 `X-Account-Id`와 `X-Internal-Token`은 각각 하나여야
 
 ### 직접 업로드 배포와 정리
 
-신규 단일 저장 발급과 자동 정리는 기본으로 꺼져 있습니다. 2026-12-11 버킷 정책 적용 후 개발 SSO로 시험한 결과 조건 없는 PUT과 복사는 거절됐고 원본 해시는 유지됐습니다. 실제 배포 역할과 전송 유예·정리 주기·재확인 처리량을 검증한 뒤 전환합니다. 구 방식의 재발급·완료 가능 세션, 처리 중인 완료와 미해결 복구 건이 모두 0건이 될 때까지 기존 저장 경로를 유지합니다. [설계 결정과 전환 조건](docs/adr/2026-12-05-direct-upload-single-write.md)
+직접 업로드는 새 세션마다 한 번 저장을 사용합니다. 자동 정리는 별도로 활성화합니다. 배포 전 실제 역할로 덮어쓰기와 삭제 후 재생성 방지, 완료 파일 보호를 확인합니다.
 
 | 환경 변수 | 기본값과 용도 |
 | --- | --- |
 | `MEDIA_DIRECT_UPLOAD_ENABLED` | `false`. `true`일 때 시작·완료 API를 엽니다. |
 | `MEDIA_DIRECT_UPLOAD_ACCEPT_NEW` | `true`. `false`면 신규 세션 생성은 `503 STORAGE_UNAVAILABLE`입니다. 유효한 기존 세션은 같은 `Idempotency-Key`로 URL을 다시 받고 기존 `uploadId`로 완료할 수 있습니다. |
-| `MEDIA_DIRECT_UPLOAD_SINGLE_WRITE_ENABLED` | `false`. `true`면 새 세션의 저장 키를 DB에 기록하고 그 키에 업로드한 바이트를 검사해 그대로 등록합니다. 기발급 세션은 발급 당시 방식으로 처리합니다. |
 | `MEDIA_DIRECT_UPLOAD_CLEANUP_ENABLED` | `false`. `true`일 때 한 번 저장 방식의 미완료 세션을 정리합니다. 활성화 전에 `MEDIA_DIRECT_UPLOAD_CLEANUP_TRANSFER_GRACE`, `MEDIA_DIRECT_UPLOAD_CLEANUP_RECHECK_DELAY`, `MEDIA_DIRECT_UPLOAD_CLEANUP_FIXED_DELAY`로 전송 유예, 늦은 PUT 재확인, 정리 실행 간격을 설정합니다. |
 | `MEDIA_DIRECT_UPLOAD_URL_LIFETIME`, `MEDIA_DIRECT_UPLOAD_SESSION_LIFETIME` | 각각 `5m`, `30m`. URL 수명은 세션 수명과 7일을 넘길 수 없습니다. |
 | `MEDIA_DIRECT_UPLOAD_COMPLETION_LEASE`, `MEDIA_DIRECT_UPLOAD_RESULT_LIFETIME` | 각각 `5m`, `24h`. 완료 호출 간 처리권과 완료 결과를 다시 확인할 수 있는 기간입니다. |
 
-[MySQL 마이그레이션](#mysql-마이그레이션)과 [#63 증분 SQL](#63-한-번-저장-증분-적용)을 끝내고 앱을 배포합니다. 새 세션 생성을 중지하려면 `MEDIA_DIRECT_UPLOAD_ENABLED=true`, `MEDIA_DIRECT_UPLOAD_ACCEPT_NEW=false` 상태에서 기존 요청 키의 재발급과 기존 `uploadId`의 완료를 확인합니다. 신규 단일 저장 발급만 중지하려면 `MEDIA_DIRECT_UPLOAD_SINGLE_WRITE_ENABLED=false`로 되돌립니다.
+[MySQL 마이그레이션](#mysql-마이그레이션)과 [#63 증분 SQL](#63-한-번-저장-증분-적용)을 끝내고 앱을 배포합니다. 새 세션 생성을 중지하려면 `MEDIA_DIRECT_UPLOAD_ENABLED=true`, `MEDIA_DIRECT_UPLOAD_ACCEPT_NEW=false` 상태에서 기존 요청 키의 재발급과 기존 `uploadId`의 완료를 확인합니다.
 
-`AWS_S3_PREFIX`가 있으면 각 경로는 그 뒤에 붙습니다. 기존 방식은 브라우저가 `direct-upload-candidates/{uploadId}`에 쓰고 서버가 검사한 파일을 `direct-upload-final/{uploadId}`에 다시 저장합니다. 한 번 저장 방식은 브라우저가 세션에 기록된 `direct-upload-objects/{uploadId}`에 조건부 PUT을 하고 서버는 같은 키의 파일을 읽어 검사합니다. 두 방식 모두 미디어 등록과 세션 완료는 한 DB 트랜잭션으로 처리합니다. 완료 응답을 잃으면 같은 `uploadId`를 재호출해 기존 `mediaId`와 파일 조회 주소를 확인합니다.
+브라우저는 `AWS_S3_PREFIX` 아래 세션에 기록된 `direct-upload-objects/{uploadId}`에 한 번 조건부 PUT을 합니다. 서버는 같은 키의 사진을 읽고 검사한 뒤 미디어 등록과 세션 완료를 한 DB 트랜잭션으로 처리합니다. 완료 응답을 잃으면 같은 `uploadId`로 다시 요청해 동일한 `mediaId`와 조회 주소를 받습니다. 이전 방식으로 완료한 사진도 DB에 등록된 기존 키와 주소로 조회합니다.
 
-개발 버킷의 수명주기 규칙은 2026-12-11 확인 당시 0개였습니다. 후보 만료 규칙을 설정할 경우 접두사를 포함한 `direct-upload-candidates/`에 적용합니다. 후보 만료는 세션 수명과 전송·완료 시간보다 길어야 합니다. `direct-upload-final/`, `direct-upload-objects/`, 기존 multipart 경로는 후보 만료 규칙에서 제외합니다. 한 번 저장 방식의 자동 정리는 만료와 전송 유예가 지난 뒤 완료 처리권과 미디어 참조를 DB에서 확인하고 세션의 청소 권한을 확보한 경우만 삭제합니다. S3 삭제가 실패하면 10·30·60초 뒤 재시도하고 최종 실패를 기록합니다. 삭제 후에는 늦게 도착한 전송을 다시 확인합니다.
+이전 방식의 미완료 세션으로 재발급이나 완료를 요청하면 `410 DIRECT_UPLOAD_EXPIRED`를 반환합니다.
 
-신규 단일 저장 발급은 모든 인스턴스가 두 방식을 처리할 수 있고, 실제 개발 S3에서 대상 경로 덮어쓰기 차단, 검사와 조회 바이트의 일치, 진행 중·완료 파일 보호를 확인한 뒤 켭니다. 직접 삭제와 쓰기 권한이 있는 주체가 삭제 후 같은 키로 다시 저장할 수 있는 위험은 개발 환경에서만 수용합니다. 운영 전에는 삭제 권한을 분리하고 재생성 차단을 검증합니다.
+완료된 사진이 저장된 경로는 S3 자동 만료에서 제외합니다. 자동 정리는 만료와 전송 유예가 지난 뒤 완료 처리권과 미디어 참조를 DB에서 확인하고 세션의 청소 권한을 확보한 경우만 삭제합니다. S3 삭제가 실패하면 10·30·60초 뒤 재시도하고 최종 실패를 기록합니다. 삭제 후에는 늦게 도착한 전송을 다시 확인합니다.
+
+제거 버전을 배포하기 직전에 모든 인스턴스에서 새 업로드를 한 번 저장으로 발급하고, 구 방식으로 재발급·완료 가능한 세션과 진행 중인 작업이 각각 0건인지 확인합니다. `dev`와 `main` 머지는 각각 개발·운영 자동 배포를 시작하므로 이 확인은 머지 전에 끝냅니다. 배포 환경의 `IMAGE_TAG`가 고정돼 있으면 제거 버전의 이미지를 가리키는지 확인합니다. 이전 이미지로 롤백할 때는 당시 배포 정의와 단일 저장 발급 설정도 함께 복원합니다. 새 업로드·완료 재요청과 기존 사진 조회를 배포 후 확인합니다.
 
 2026-12-03 개발 S3 사전검증에서 정확한 길이와 10,000,000바이트 PUT `200`, 길이 불일치와 한 바이트 초과 `403`, 같은 후보·최종 키의 재전송 `412`, 최종 바이트·전체 SHA-256 일치와 테스트 객체 정리를 확인했습니다. 개발 SSO 역할은 없는 후보 키에서 `404 NoSuchKey`를 확인했고, 버킷 CORS와 수명주기 설정 조회 권한은 각각 거절됐습니다. 팀 개발 EC2의 앱 역할에서 같은 부재 응답을 확인해야 후보 미확인을 `409 DIRECT_UPLOAD_NOT_READY`로 구분할 수 있습니다. 실제 브라우저 CORS, 후보 만료 규칙의 적용, 팀 개발 EC2·Gateway·Auth 경유 종단 간 검증은 남아 있습니다. Next.js 연결은 후속 작업입니다.
 
@@ -243,7 +244,7 @@ Gateway를 통한 비회원 목록·파일 조회는 [Gateway #62](https://githu
 
 ### #63 한 번 저장 증분 적용
 
-호환 버전의 JDBC는 단일 저장 발급을 꺼도 새 컬럼을 읽습니다. 앱 배포 전에 기존 V1 DB에 [04-direct-upload-single-write.sql](deploy/sql/media-v1/04-direct-upload-single-write.sql)을 먼저 적용합니다. 처음 구성하는 DB라면 V1 기본 SQL 적용과 사후 확인을 마친 뒤 04를 적용합니다. 04는 네 테이블을 유지하며 `direct_upload_session`에 파일 키와 정리 상태·인덱스를 추가합니다. 기존 세션의 파일 키는 NULL로 남고 기존 방식으로 처리합니다. 적용 뒤 세션의 키 UNIQUE와 정리 제약·인덱스, 기존 세션 및 미디어 참조를 확인합니다. 02는 기존 V1 형식을 검사하므로 04를 적용한 DB에는 02를 다시 실행하지 않습니다.
+앱 배포 전에 기존 V1 DB에 [04-direct-upload-single-write.sql](deploy/sql/media-v1/04-direct-upload-single-write.sql)을 먼저 적용합니다. 처음 구성하는 DB라면 V1 기본 SQL 적용과 사후 확인을 마친 뒤 04를 적용합니다. 04는 네 테이블을 유지하며 `direct_upload_session`에 파일 키와 정리 상태·인덱스를 추가합니다. 이전 방식으로 발급한 세션의 파일 키는 NULL로 남습니다. 이미 완료된 사진은 미디어 행의 기존 키로 조회합니다. 적용 뒤 세션의 키 UNIQUE와 정리 제약·인덱스, 기존 세션 및 미디어 참조를 확인합니다. 02는 기존 V1 형식을 검사하므로 04를 적용한 DB에는 02를 다시 실행하지 않습니다.
 
 ## 테스트 코드 개발 참고
 

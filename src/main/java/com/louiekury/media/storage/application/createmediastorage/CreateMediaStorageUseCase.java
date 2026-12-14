@@ -12,11 +12,6 @@ public interface CreateMediaStorageUseCase {
         Consumer<CreateMediaStorageResultDto> beforePut
     );
 
-    CreateMediaStorageResultDto createMediaStorageForPublication(
-        CreateMediaStorageRequestDto command,
-        Consumer<CreateMediaStorageResultDto> beforePut
-    );
-
     CreateMediaStorageResultDto createMultipartMediaStorageForPublication(
         CreateMediaStorageRequestDto command,
         Consumer<CreateMediaStorageResultDto> beforePut
