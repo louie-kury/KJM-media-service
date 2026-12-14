@@ -5,8 +5,8 @@ import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.global.adapter.in.web.security.GatewayIdentityFilter;
 import com.louiekury.media.upload.adapter.in.web.response.ApiResponse;
 import com.louiekury.media.upload.adapter.in.web.vo.PostAttachmentItemVo;
-import com.louiekury.media.upload.adapter.out.mysql.repository.PostAttachmentRow;
-import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaJpaRepository;
+import com.louiekury.media.upload.application.port.in.dto.PostAttachmentResultDto;
+import com.louiekury.media.upload.application.port.in.query.GetPostAttachmentsUseCase;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -17,9 +17,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping(GatewayIdentityFilter.UPLOAD_PATH)
 public class PostAttachmentQueryController {
-    private final PublishedMediaJpaRepository media;
+    private final GetPostAttachmentsUseCase media;
 
-    public PostAttachmentQueryController(PublishedMediaJpaRepository media) {
+    public PostAttachmentQueryController(GetPostAttachmentsUseCase media) {
         this.media = media;
     }
 
@@ -41,14 +41,14 @@ public class PostAttachmentQueryController {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT);
         }
         List<PostAttachmentItemVo> items = media
-            .findPostAttachments(postIds)
+            .getPostAttachments(postIds)
             .stream()
             .map(PostAttachmentQueryController::item)
             .toList();
         return ApiResponse.of(items);
     }
 
-    private static PostAttachmentItemVo item(PostAttachmentRow row) {
+    private static PostAttachmentItemVo item(PostAttachmentResultDto row) {
         return new PostAttachmentItemVo(row.getTargetUuid(), row.getMediaId(), row.getSortOrder());
     }
 

@@ -15,12 +15,15 @@ import com.louiekury.media.upload.application.port.in.command.ApplyMemberProfile
 import com.louiekury.media.upload.application.port.in.command.CleanDirectUploadsUseCase;
 import com.louiekury.media.upload.application.port.in.command.DirectUploadUseCase;
 import com.louiekury.media.upload.application.port.in.command.ManageProfilePhotoUseCase;
+import com.louiekury.media.upload.application.port.in.command.SyncPostAttachmentsUseCase;
 import com.louiekury.media.upload.application.port.in.command.UploadMediaUseCase;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.SyncPostAttachmentsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
 import com.louiekury.media.upload.application.port.in.query.GetProfilePhotoAttachmentUseCase;
 import com.louiekury.media.upload.application.port.in.query.GetPublishedMediaUseCase;
 import com.louiekury.media.upload.application.port.out.DeleteDirectUploadObjectPort;
+import com.louiekury.media.upload.application.port.out.FindPostAttachmentsPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.port.out.MemberProfilePhotoStorePort;
 import com.louiekury.media.upload.application.port.out.PresignDirectUploadPort;
@@ -894,10 +897,11 @@ class MediaV1MySqlIntegrationTest {
     }
 
     @Test
-    @DisplayName("네 테이블로 multipart의 멱등성과 기존 파일의 첨부·포기를 제공한다")
-    void keepsMultipartAndLegacyAccessOnFourTables() throws Exception {
+    @DisplayName("multipart의 멱등성과 정렬 스키마 적용 후 기존 파일의 첨부·포기를 제공한다")
+    void keepsMultipartAndLegacyAccessAfterPostOrderMigration() throws Exception {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
+            run(db, "07-post-attachment-order.sql");
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var uploads = app.getBean(UploadMediaUseCase.class);
                 var media = app.getBean(MediaAccessStorePort.class);
@@ -930,7 +934,10 @@ class MediaV1MySqlIntegrationTest {
                 media.abandon(result.getMediaId(), OWNER);
                 assertTrue(media.find(result.getMediaId()).isEmpty());
                 assertEquals(1L, count(db, "SELECT COUNT(*) FROM media WHERE idempotency_key='multipart-idempotent'"));
-                assertEquals(List.of("direct_upload_session", "media", "media_attachment", "outbox"), tables(db));
+                assertEquals(
+                    List.of("direct_upload_session", "media", "media_attachment", "outbox", "post_attachment_lock"),
+                    tables(db)
+                );
             }
         });
     }
@@ -940,6 +947,7 @@ class MediaV1MySqlIntegrationTest {
     void keepsConcurrentAttachmentAndAbandonConsistent() throws Exception {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
+            run(db, "07-post-attachment-order.sql");
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var uploads = app.getBean(UploadMediaUseCase.class);
                 var media = app.getBean(MediaAccessStorePort.class);
@@ -985,6 +993,197 @@ class MediaV1MySqlIntegrationTest {
                 }
             }
         });
+    }
+
+    @Test
+    @DisplayName("기존 첨부의 순서를 보존하고 최종 목록으로 재정렬하며 빈 목록 재시도는 아무 연결도 남기지 않는다")
+    void replacesOrderedPostAttachmentsAndRetriesWithoutChangingRows() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "07-post-attachment-order.sql");
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
+                var media = app.getBean(MediaAccessStorePort.class);
+                var uploads = app.getBean(UploadMediaUseCase.class);
+                var query = app.getBean(FindPostAttachmentsPort.class);
+                var sync = app.getBean(SyncPostAttachmentsUseCase.class);
+
+                UUID second = uploads.uploadMedia(multipart(PNG, "ordered-second")).getMediaId();
+                UUID third = uploads.uploadMedia(multipart(PNG, "ordered-third")).getMediaId();
+                UUID fourth = uploads.uploadMedia(multipart(PNG, "ordered-fourth")).getMediaId();
+                media.attachPost(second, OWNER, OLD_POST);
+                media.attachPost(third, OWNER, OLD_POST);
+                assertEquals(List.of(OLD_MEDIA, second, third), orderedMedia(query, OLD_POST));
+
+                List<UUID> finalOrder = List.of(third, OLD_MEDIA, fourth);
+                var replacement = new SyncPostAttachmentsRequestDto(OLD_POST, OWNER, finalOrder);
+                sync.sync(replacement);
+                assertEquals(finalOrder, orderedMedia(query, OLD_POST));
+                assertEquals(
+                    "51",
+                    single(db, "SELECT CAST(id AS CHAR) FROM media_attachment WHERE media_id=41", String.class)
+                );
+                assertTrue(media.find(second).isEmpty());
+
+                String attachments = "SELECT id, media_id, sort_order FROM media_attachment ORDER BY id";
+                var beforeRetry = rows(db, attachments);
+                sync.sync(replacement);
+                assertEquals(beforeRetry, rows(db, attachments));
+
+                var unauthorized = new SyncPostAttachmentsRequestDto(OLD_POST, UUID.randomUUID(), List.of());
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> sync.sync(unauthorized)).getErrorCode()
+                );
+                assertEquals(beforeRetry, rows(db, attachments));
+
+                var empty = new SyncPostAttachmentsRequestDto(OLD_POST, OWNER, List.of());
+                sync.sync(empty);
+                sync.sync(empty);
+                assertTrue(orderedMedia(query, OLD_POST).isEmpty());
+                assertEquals(
+                    0L,
+                    count(db, "SELECT COUNT(*) FROM media_attachment WHERE target_uuid='" + OLD_POST + "'")
+                );
+                assertTrue(media.find(OLD_MEDIA).isEmpty());
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("잘못된 미디어나 저장 오류가 섞인 최종 목록은 기존 연결과 순서를 보존한다")
+    void preservesEntirePostAttachmentListOnValidationAndWriteFailures() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "07-post-attachment-order.sql");
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
+                var media = app.getBean(MediaAccessStorePort.class);
+                var uploads = app.getBean(UploadMediaUseCase.class);
+                var query = app.getBean(FindPostAttachmentsPort.class);
+                var sync = app.getBean(SyncPostAttachmentsUseCase.class);
+
+                UUID second = uploads.uploadMedia(multipart(PNG, "rollback-second")).getMediaId();
+                UUID candidate = uploads.uploadMedia(multipart(PNG, "rollback-candidate")).getMediaId();
+                UUID wrongOwner = uploads.uploadMedia(multipart(PNG, "rollback-other-owner")).getMediaId();
+                execute(
+                    db,
+                    "UPDATE media SET uploader_uuid='" + UUID.randomUUID() + "' WHERE uuid='" + wrongOwner + "'"
+                );
+                media.attachPost(second, OWNER, OLD_POST);
+
+                List<UUID> initialOrder = List.of(OLD_MEDIA, second);
+                var duplicate = new SyncPostAttachmentsRequestDto(OLD_POST, OWNER, List.of(second, candidate, second));
+                assertEquals(
+                    ErrorCode.INVALID_UPLOAD_INPUT,
+                    assertThrows(BusinessException.class, () -> sync.sync(duplicate)).getErrorCode()
+                );
+                assertEquals(initialOrder, orderedMedia(query, OLD_POST));
+                assertTrue(media.find(OLD_MEDIA).isPresent());
+                assertNull(media.find(candidate).orElseThrow().getTargetId());
+                for (UUID rejected : List.of(UUID.randomUUID(), wrongOwner)) {
+                    var invalid = new SyncPostAttachmentsRequestDto(
+                        OLD_POST,
+                        OWNER,
+                        List.of(second, candidate, rejected)
+                    );
+                    assertEquals(
+                        ErrorCode.NOT_FOUND,
+                        assertThrows(BusinessException.class, () -> sync.sync(invalid)).getErrorCode()
+                    );
+                    assertEquals(initialOrder, orderedMedia(query, OLD_POST));
+                }
+
+                execute(db, """
+                    CREATE TRIGGER reject_post_attachment_insert BEFORE INSERT ON media_attachment
+                    FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'attachment storage failure'
+                    """);
+                var valid = new SyncPostAttachmentsRequestDto(OLD_POST, OWNER, List.of(second, candidate));
+                assertThrows(DataAccessException.class, () -> sync.sync(valid));
+                assertEquals(initialOrder, orderedMedia(query, OLD_POST));
+                assertTrue(media.find(OLD_MEDIA).isPresent());
+                assertNull(media.find(candidate).orElseThrow().getTargetId());
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("빈 게시글에서 동시 PUT 두 건이 실행돼도 최종 목록은 입력 두 목록 중 하나다")
+    void serializesConcurrentReplacementOfInitiallyEmptyPost() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "07-post-attachment-order.sql");
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
+                var uploads = app.getBean(UploadMediaUseCase.class);
+                var query = app.getBean(FindPostAttachmentsPort.class);
+                var sync = app.getBean(SyncPostAttachmentsUseCase.class);
+                UUID post = UUID.randomUUID();
+                UUID left = uploads.uploadMedia(multipart(PNG, "parallel-replacement-left")).getMediaId();
+                UUID right = uploads.uploadMedia(multipart(PNG, "parallel-replacement-right")).getMediaId();
+                var first = new SyncPostAttachmentsRequestDto(post, OWNER, List.of(left));
+                var second = new SyncPostAttachmentsRequestDto(post, OWNER, List.of(right));
+                var barrier = new CyclicBarrier(2);
+                var pool = Executors.newFixedThreadPool(2);
+                try {
+                    var firstResult = pool.submit(() -> mutateAfterBarrier(barrier, () -> sync.sync(first)));
+                    var secondResult = pool.submit(() -> mutateAfterBarrier(barrier, () -> sync.sync(second)));
+                    assertNull(firstResult.get(10, TimeUnit.SECONDS));
+                    assertNull(secondResult.get(10, TimeUnit.SECONDS));
+                    assertTrue(List.of(List.of(left), List.of(right)).contains(orderedMedia(query, post)));
+                } finally {
+                    pool.shutdownNow();
+                }
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("이전 버전의 POST 뒤 새 POST가 붙고 증분 재실행 뒤에도 GET 순서와 연결 행을 유지한다")
+    void keepsOrderAcrossLegacyAndCurrentAppendAndMigrationRerun() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "07-post-attachment-order.sql");
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
+                var media = app.getBean(MediaAccessStorePort.class);
+                var uploads = app.getBean(UploadMediaUseCase.class);
+                var query = app.getBean(FindPostAttachmentsPort.class);
+                UUID olderAppend = uploads.uploadMedia(multipart(PNG, "append-from-old")).getMediaId();
+                UUID newerAppend = uploads.uploadMedia(multipart(PNG, "append-from-new")).getMediaId();
+
+                execute(db, """
+                    INSERT INTO media_attachment (uuid, media_id, target_type, target_uuid, created_at)
+                    SELECT UUID(), id, 'POST', '%s', CURRENT_TIMESTAMP FROM media WHERE uuid='%s'
+                    """.formatted(OLD_POST, olderAppend));
+                media.attachPost(newerAppend, OWNER, OLD_POST);
+
+                List<UUID> expected = List.of(OLD_MEDIA, olderAppend, newerAppend);
+                assertEquals(expected, orderedMedia(query, OLD_POST));
+                var items = query.findPostAttachments(List.of(OLD_POST.toString()));
+                assertTrue(items.get(0).getSortOrder() < items.get(1).getSortOrder());
+                assertTrue(items.get(1).getSortOrder() < items.get(2).getSortOrder());
+
+                String attachments = "SELECT id, uuid, media_id FROM media_attachment ORDER BY id";
+                var beforeRerun = rows(db, attachments);
+                var ordersBeforeRerun = items.stream().map(attachment -> attachment.getSortOrder()).toList();
+                run(db, "07-post-attachment-order.sql");
+                assertEquals(beforeRerun, rows(db, attachments));
+                assertEquals(expected, orderedMedia(query, OLD_POST));
+                assertEquals(
+                    ordersBeforeRerun,
+                    query
+                        .findPostAttachments(List.of(OLD_POST.toString()))
+                        .stream()
+                        .map(attachment -> attachment.getSortOrder())
+                        .toList()
+                );
+            }
+        });
+    }
+
+    private static List<UUID> orderedMedia(FindPostAttachmentsPort query, UUID postId) {
+        return query
+            .findPostAttachments(List.of(postId.toString()))
+            .stream()
+            .map(attachment -> UUID.fromString(attachment.getMediaId()))
+            .toList();
     }
 
     private static ErrorCode mutateAfterBarrier(CyclicBarrier start, Runnable mutation) throws Exception {
