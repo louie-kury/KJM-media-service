@@ -9,6 +9,7 @@ import com.louiekury.media.upload.adapter.out.mysql.PostAttachmentQueryAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.PublishedMediaAccessPersistenceAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaJpaRepository;
 import com.louiekury.media.upload.application.port.out.FindPostAttachmentsPort;
+import com.louiekury.media.upload.application.port.out.GetPetMediaAccessPort;
 import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.port.out.MemberProfilePhotoStorePort;
@@ -50,11 +51,12 @@ public class PublishedMediaConfiguration {
     GetPublishedMediaService getPublishedMediaService(
         MediaAccessStorePort media,
         ObjectProvider<GetPostMediaAccessPort> posts,
-        MemberProfilePhotoStorePort profiles
+        MemberProfilePhotoStorePort profiles,
+        GetPetMediaAccessPort pets
     ) {
         return new GetPublishedMediaService(media, posts.getIfAvailable(() -> (postId, mediaId, viewerId) -> {
             throw new BusinessException(ErrorCode.MEDIA_ACCESS_UNAVAILABLE);
-        }), profiles);
+        }), profiles, pets);
     }
 
     @Bean
