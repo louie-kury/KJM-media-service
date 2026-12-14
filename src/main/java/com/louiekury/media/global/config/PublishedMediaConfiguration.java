@@ -7,6 +7,7 @@ import com.louiekury.media.storage.application.service.query.GetMediaObjectServi
 import com.louiekury.media.upload.adapter.out.board.BoardPostMediaAccessAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.PostAttachmentQueryAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.PublishedMediaAccessPersistenceAdapter;
+import com.louiekury.media.upload.adapter.out.pet.PetMediaAccessAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaJpaRepository;
 import com.louiekury.media.upload.application.port.out.FindPostAttachmentsPort;
 import com.louiekury.media.upload.application.port.out.GetPetMediaAccessPort;
@@ -30,6 +31,14 @@ public class PublishedMediaConfiguration {
         @Value("${media.board-base-url:http://board-service:8080}") String boardBaseUrl
     ) {
         return new BoardPostMediaAccessAdapter(boardBaseUrl);
+    }
+
+    @Bean
+    GetPetMediaAccessPort petMediaAccess(
+        @Value("${media.pet-base-url:http://pet-service:8080}") String petBaseUrl,
+        @Value("${media.security.pet-profile-token-secret:}") String secret
+    ) {
+        return new PetMediaAccessAdapter(petBaseUrl, secret, Clock.systemUTC());
     }
 
     @Bean

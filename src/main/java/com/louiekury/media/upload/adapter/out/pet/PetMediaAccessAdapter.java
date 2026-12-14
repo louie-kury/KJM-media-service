@@ -19,9 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
 
-@Component
 public class PetMediaAccessAdapter implements GetPetMediaAccessPort {
     private static final Duration TIMEOUT = Duration.ofSeconds(2);
     private static final long TOKEN_LIFETIME_SECONDS = 60;
