@@ -1,6 +1,5 @@
 package com.louiekury.media.global.config;
 
-import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
 import com.louiekury.media.storage.application.port.in.query.GetMediaObjectUseCase;
 import com.louiekury.media.upload.adapter.out.client.S3DirectUploadPresignAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.DirectUploadSessionJdbcAdapter;
@@ -46,7 +45,6 @@ public class DirectUploadConfiguration {
         DirectUploadSessionPort sessions,
         PresignDirectUploadPort signer,
         GetMediaObjectUseCase objects,
-        CreateMediaStorageUseCase storage,
         PublishDirectMediaPort media,
         Clock clock,
         MediaKeyPrefix keyPrefix,
@@ -55,7 +53,6 @@ public class DirectUploadConfiguration {
         @Value("${media.direct-upload.completion-lease:5m}") Duration completionLease,
         @Value("${media.direct-upload.result-lifetime:24h}") Duration resultLifetime,
         CreateMediaValidationUseCase validator,
-        @Value("${media.direct-upload.single-write-enabled:false}") boolean singleWriteEnabled,
         @Value("${media.direct-upload.accept-new:true}") boolean acceptingNewUploads,
         @Value("${media.direct-upload.member-profile-enabled:false}") boolean memberProfileEnabled
     ) {
@@ -63,7 +60,6 @@ public class DirectUploadConfiguration {
             sessions,
             signer,
             objects,
-            storage,
             media,
             clock,
             keyPrefix,
@@ -72,7 +68,6 @@ public class DirectUploadConfiguration {
             completionLease,
             resultLifetime,
             validator,
-            singleWriteEnabled,
             acceptingNewUploads,
             memberProfileEnabled
         );

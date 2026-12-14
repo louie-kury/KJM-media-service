@@ -15,8 +15,6 @@ public interface DirectUploadSessionPort {
 
     boolean claim(UUID uploadId, UUID token, Instant now, Instant until);
 
-    boolean refresh(UUID uploadId, UUID token, Instant now, Instant until);
-
     void release(UUID uploadId, UUID token);
 
     void reject(UUID uploadId, UUID token, ErrorCode reason);
