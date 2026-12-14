@@ -1048,6 +1048,14 @@ class MediaV1MySqlIntegrationTest {
                 media.attachPost(second, OWNER, OLD_POST);
 
                 List<UUID> initialOrder = List.of(OLD_MEDIA, second);
+                var duplicate = new SyncPostAttachmentsRequestDto(OLD_POST, OWNER, List.of(second, candidate, second));
+                assertEquals(
+                    ErrorCode.INVALID_UPLOAD_INPUT,
+                    assertThrows(BusinessException.class, () -> sync.sync(duplicate)).getErrorCode()
+                );
+                assertEquals(initialOrder, orderedMedia(query, OLD_POST));
+                assertTrue(media.find(OLD_MEDIA).isPresent());
+                assertNull(media.find(candidate).orElseThrow().getTargetId());
                 for (UUID rejected : List.of(UUID.randomUUID(), wrongOwner)) {
                     var invalid = new SyncPostAttachmentsRequestDto(
                         OLD_POST,

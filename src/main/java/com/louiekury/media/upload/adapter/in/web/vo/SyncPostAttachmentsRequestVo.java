@@ -1,6 +1,5 @@
 package com.louiekury.media.upload.adapter.in.web.vo;
 
-import com.louiekury.media.upload.adapter.in.web.validation.UniqueUuidStrings;
 import com.louiekury.media.upload.application.port.in.dto.SyncPostAttachmentsRequestDto;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -17,6 +16,5 @@ public class SyncPostAttachmentsRequestVo {
 
     @NotNull
     @Size(max = SyncPostAttachmentsRequestDto.MAX_ATTACHMENTS)
-    @UniqueUuidStrings
     private List<@NotNull String> mediaIds;
 }

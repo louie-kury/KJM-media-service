@@ -16,18 +16,19 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class SyncPostAttachmentsService implements SyncPostAttachmentsUseCase {
     private final SyncPostAttachmentsPort attachments;
+    private final TransactionTemplate transactionTemplate;
 
-    public SyncPostAttachmentsService(SyncPostAttachmentsPort attachments) {
+    public SyncPostAttachmentsService(SyncPostAttachmentsPort attachments, TransactionTemplate transactionTemplate) {
         this.attachments = attachments;
+        this.transactionTemplate = transactionTemplate;
     }
 
     @Override
-    @Transactional
     public void sync(SyncPostAttachmentsRequestDto request) {
         List<UUID> requested = request.getMediaIds();
         if (request.getPostId() == null || request.getUploaderId() == null || requested == null
@@ -40,6 +41,11 @@ public class SyncPostAttachmentsService implements SyncPostAttachmentsUseCase {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT);
         }
 
+        transactionTemplate.executeWithoutResult(status -> syncValidatedAttachments(request, requestedIds));
+    }
+
+    private void syncValidatedAttachments(SyncPostAttachmentsRequestDto request, Set<UUID> requestedIds) {
+        List<UUID> requested = request.getMediaIds();
         UUID postId = request.getPostId();
         List<UUID> current = attachments.lockPostAttachments(postId);
         Map<UUID, PostAttachmentState> states = loadOwnedMedia(current, requestedIds, request.getUploaderId());
