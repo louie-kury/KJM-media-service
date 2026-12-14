@@ -34,7 +34,6 @@ media:
   direct-upload:
     enabled: ${MEDIA_DIRECT_UPLOAD_ENABLED:false}
     accept-new: ${MEDIA_DIRECT_UPLOAD_ACCEPT_NEW:true}
-    single-write-enabled: ${MEDIA_DIRECT_UPLOAD_SINGLE_WRITE_ENABLED:false}
     member-profile-enabled: ${MEDIA_DIRECT_UPLOAD_MEMBER_PROFILE_ENABLED:false}
     url-lifetime: ${MEDIA_DIRECT_UPLOAD_URL_LIFETIME:5m}
     session-lifetime: ${MEDIA_DIRECT_UPLOAD_SESSION_LIFETIME:30m}
