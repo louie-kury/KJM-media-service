@@ -1,7 +1,5 @@
 package com.louiekury.media.upload.adapter.in.web;
 
-import com.louiekury.media.domain.exception.BusinessException;
-import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.global.adapter.in.web.security.GatewayIdentityFilter;
 import com.louiekury.media.upload.adapter.in.web.mapper.MediaVoMapper;
 import com.louiekury.media.upload.adapter.in.web.response.ApiResponse;
@@ -14,7 +12,6 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 import java.util.UUID;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -34,14 +31,9 @@ import org.springframework.web.server.ResponseStatusException;
 public class DirectUploadController {
     private static final String EXTERNAL_COLLECTION = "/media-service/api/media";
     private final DirectUploadUseCase uploads;
-    private final boolean acceptingNewUploads;
 
-    public DirectUploadController(
-        DirectUploadUseCase uploads,
-        @Value("${media.direct-upload.accept-new:true}") boolean acceptingNewUploads
-    ) {
+    public DirectUploadController(DirectUploadUseCase uploads) {
         this.uploads = uploads;
-        this.acceptingNewUploads = acceptingNewUploads;
     }
 
     @Operation(summary = "미디어 직접 업로드 시작", security = @SecurityRequirement(name = "bearerAuth"))
@@ -52,9 +44,6 @@ public class DirectUploadController {
         HttpServletRequest request
     ) {
         UUID uploader = authenticatedUploader(request);
-        if (!acceptingNewUploads && !uploads.hasSession(uploader, idempotencyKey)) {
-            throw new BusinessException(ErrorCode.STORAGE_UNAVAILABLE);
-        }
         var result = uploads.start(MediaVoMapper.toDirectUploadStartRequestDto(uploader, idempotencyKey, body));
         return ResponseEntity
             .status(result.isCreated() ? HttpStatus.CREATED : HttpStatus.OK)

@@ -21,7 +21,6 @@ public enum ErrorCode {
     IDEMPOTENCY_CONFLICT("The idempotency key was used for a different request"),
     DIRECT_UPLOAD_NOT_READY("The upload candidate does not exist yet"),
     DIRECT_UPLOAD_EXPIRED("The direct upload session has expired"),
-    DIRECT_UPLOAD_IN_PROGRESS("Another request holds the direct upload lease"),
     DIRECT_UPLOAD_SIZE_MISMATCH("The received file differs from the declared length"),
     UPLOAD_OBJECT_KEY_CONFLICT("Upload job object key already exists"),
     UPLOAD_JOB_WRITE_FAILED("Could not save the upload job"),

@@ -89,22 +89,14 @@ public class DirectUploadSessionJdbcAdapter implements DirectUploadSessionPort {
             .sql("""
             UPDATE direct_upload_session SET lease_token = UUID_TO_BIN(:token), lease_until = :until
             WHERE upload_uuid = UUID_TO_BIN(:id) AND completed_at IS NULL AND rejection IS NULL
-                AND cleanup_state IS NULL AND expires_at > :now AND (lease_until IS NULL OR lease_until <= :now)
+                AND object_key IS NOT NULL AND cleanup_state IS NULL
+                AND expires_at > :now AND (lease_until IS NULL OR lease_until <= :now)
             """)
             .param("id", uploadId.toString())
             .param("token", token.toString())
             .param("now", utc(now))
             .param("until", utc(until))
             .update() == 1;
-    }
-
-    @Override
-    public boolean refresh(UUID uploadId, UUID token, Instant now, Instant until) {
-        return ownedUpdate("""
-            UPDATE direct_upload_session SET lease_until = :until
-            WHERE upload_uuid = UUID_TO_BIN(:id) AND cleanup_state IS NULL
-                AND lease_token = UUID_TO_BIN(:token) AND lease_until > :now
-            """, uploadId, token).param("now", utc(now)).param("until", utc(until)).update() == 1;
     }
 
     @Override

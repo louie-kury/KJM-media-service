@@ -7,8 +7,6 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface DirectUploadUseCase {
-    boolean hasSession(UUID uploaderId, String idempotencyKey);
-
     DirectUploadStartResultDto start(DirectUploadStartRequestDto request);
 
     Optional<UploadMediaResultDto> complete(UUID uploaderId, UUID uploadId);

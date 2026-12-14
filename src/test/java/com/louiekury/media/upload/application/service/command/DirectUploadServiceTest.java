@@ -3,7 +3,6 @@ package com.louiekury.media.upload.application.service.command;
 import com.louiekury.media.domain.exception.BusinessException;
 import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.shared.MediaUsage;
-import com.louiekury.media.storage.application.createmediastorage.CreateMediaStorageUseCase;
 import com.louiekury.media.upload.application.model.DirectUploadSession;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
 import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
@@ -149,7 +148,6 @@ class DirectUploadServiceTest {
                 }
                 return InputStream.nullInputStream();
             },
-                unused(CreateMediaStorageUseCase.class),
                 unused(PublishDirectMediaPort.class),
                 clock,
                 "dev/media/",
@@ -158,7 +156,6 @@ class DirectUploadServiceTest {
                 Duration.ofMinutes(5),
                 Duration.ofHours(24),
                 unused(CreateMediaValidationUseCase.class),
-                false,
                 true,
                 false
             );
@@ -200,11 +197,6 @@ class DirectUploadServiceTest {
         @Override
         public boolean claim(UUID uploadId, UUID token, Instant now, Instant until) {
             throw new AssertionError("start should not acquire a completion lease");
-        }
-
-        @Override
-        public boolean refresh(UUID uploadId, UUID token, Instant now, Instant until) {
-            throw new AssertionError("start should not refresh a completion lease");
         }
 
         @Override
