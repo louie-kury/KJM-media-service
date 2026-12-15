@@ -8,18 +8,18 @@ import com.louiekury.media.upload.application.port.in.dto.GetPublishedMediaResul
 import com.louiekury.media.upload.application.port.in.query.GetPublishedMediaUseCase;
 import com.louiekury.media.upload.application.port.out.GetPetMediaAccessPort;
 import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
-import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.port.out.MemberProfilePhotoStorePort;
+import com.louiekury.media.upload.application.service.MediaAccess;
 import java.util.UUID;
 
 public class GetPublishedMediaService implements GetPublishedMediaUseCase {
-    private final MediaAccessStorePort media;
+    private final MediaAccess media;
     private final GetPostMediaAccessPort posts;
     private final MemberProfilePhotoStorePort profiles;
     private final GetPetMediaAccessPort pets;
 
     public GetPublishedMediaService(
-        MediaAccessStorePort media,
+        MediaAccess media,
         GetPostMediaAccessPort posts,
         MemberProfilePhotoStorePort profiles,
         GetPetMediaAccessPort pets

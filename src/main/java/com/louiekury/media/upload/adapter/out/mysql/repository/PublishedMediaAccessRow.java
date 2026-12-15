@@ -26,4 +26,6 @@ public interface PublishedMediaAccessRow {
     String getTargetType();
 
     String getTargetId();
+
+    String getAttachmentId();
 }

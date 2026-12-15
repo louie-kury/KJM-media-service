@@ -3,9 +3,9 @@ package com.louiekury.media.upload.adapter.in.web;
 import com.louiekury.media.global.adapter.in.web.security.GatewayPetPhotoFilter;
 import com.louiekury.media.upload.adapter.in.web.mapper.MediaVoMapper;
 import com.louiekury.media.upload.adapter.in.web.response.ApiResponse;
-import com.louiekury.media.upload.adapter.in.web.vo.MediaRefResponseVo;
+import com.louiekury.media.upload.adapter.in.web.vo.ProfilePhotoAttachmentResponseVo;
 import com.louiekury.media.upload.application.port.in.command.AttachPetProfilePhotoUseCase;
-import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
+import com.louiekury.media.upload.application.port.in.dto.ProfilePhotoAttachmentResultDto;
 import com.louiekury.media.upload.application.port.in.query.GetPetProfilePhotoAttachmentUseCase;
 import io.swagger.v3.oas.annotations.Hidden;
 import java.net.URI;
@@ -37,7 +37,7 @@ public class PetProfilePhotoController {
     }
 
     @PutMapping
-    public ResponseEntity<ApiResponse<MediaRefResponseVo>> attach(
+    public ResponseEntity<ApiResponse<ProfilePhotoAttachmentResponseVo>> attach(
         @PathVariable UUID petId,
         @PathVariable UUID mediaId,
         @RequestAttribute(value = GatewayPetPhotoFilter.OWNER_ATTRIBUTE, required = false) UUID ownerId
@@ -47,7 +47,7 @@ public class PetProfilePhotoController {
     }
 
     @GetMapping
-    public ResponseEntity<ApiResponse<MediaRefResponseVo>> getAttachment(
+    public ResponseEntity<ApiResponse<ProfilePhotoAttachmentResponseVo>> getAttachment(
         @PathVariable UUID petId,
         @PathVariable UUID mediaId,
         @RequestAttribute(value = GatewayPetPhotoFilter.OWNER_ATTRIBUTE, required = false) UUID ownerId
@@ -58,12 +58,14 @@ public class PetProfilePhotoController {
         );
     }
 
-    private static ResponseEntity<ApiResponse<MediaRefResponseVo>> reference(UploadMediaResultDto detail) {
-        URI location = URI.create("/media-service/api/media/" + detail.getMediaId());
+    private static ResponseEntity<ApiResponse<ProfilePhotoAttachmentResponseVo>> reference(
+        ProfilePhotoAttachmentResultDto result
+    ) {
+        URI location = URI.create("/media-service/api/media/" + result.getMediaId());
         return ResponseEntity
             .ok()
             .cacheControl(CacheControl.noStore())
-            .body(ApiResponse.of(MediaVoMapper.toMediaRefResponseVo(detail, location)));
+            .body(ApiResponse.of(MediaVoMapper.toProfilePhotoAttachmentResponseVo(result, location)));
     }
 
     private static void requireService(UUID ownerId) {

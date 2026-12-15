@@ -5,6 +5,7 @@ import com.louiekury.media.upload.adapter.in.web.mapper.PostAttachmentVoMapper;
 import com.louiekury.media.upload.adapter.in.web.vo.PostAttachmentRequestVo;
 import com.louiekury.media.upload.adapter.in.web.vo.SyncPostAttachmentsRequestVo;
 import com.louiekury.media.upload.application.port.in.command.AttachPostMediaUseCase;
+import com.louiekury.media.upload.application.port.in.command.RetainPostPhotosUseCase;
 import com.louiekury.media.upload.application.port.in.command.SyncPostAttachmentsUseCase;
 import io.swagger.v3.oas.annotations.Hidden;
 import jakarta.servlet.http.HttpServletRequest;
@@ -25,13 +26,16 @@ import org.springframework.web.server.ResponseStatusException;
 public class PostAttachmentController {
     private final AttachPostMediaUseCase attachments;
     private final SyncPostAttachmentsUseCase syncPostAttachmentsUseCase;
+    private final RetainPostPhotosUseCase retention;
 
     public PostAttachmentController(
         AttachPostMediaUseCase attachments,
-        SyncPostAttachmentsUseCase syncPostAttachmentsUseCase
+        SyncPostAttachmentsUseCase syncPostAttachmentsUseCase,
+        RetainPostPhotosUseCase retention
     ) {
         this.attachments = attachments;
         this.syncPostAttachmentsUseCase = syncPostAttachmentsUseCase;
+        this.retention = retention;
     }
 
     @PostMapping("/{postId}/attachments")
@@ -59,6 +63,13 @@ public class PostAttachmentController {
     ) {
         requireAuthenticatedService(request);
         syncPostAttachmentsUseCase.sync(PostAttachmentVoMapper.toSyncRequest(postId, body));
+    }
+
+    @PutMapping("/{postId}/attachments/retention")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void retain(@PathVariable String postId, HttpServletRequest request) {
+        requireAuthenticatedService(request);
+        retention.retain(PostAttachmentVoMapper.requireUuid(postId));
     }
 
     private static void requireAuthenticatedService(HttpServletRequest request) {

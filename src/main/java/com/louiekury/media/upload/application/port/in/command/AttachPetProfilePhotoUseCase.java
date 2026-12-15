@@ -1,8 +1,8 @@
 package com.louiekury.media.upload.application.port.in.command;
 
 import com.louiekury.media.upload.application.port.in.dto.PetProfilePhotoRequestDto;
-import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
+import com.louiekury.media.upload.application.port.in.dto.ProfilePhotoAttachmentResultDto;
 
 public interface AttachPetProfilePhotoUseCase {
-    UploadMediaResultDto attach(PetProfilePhotoRequestDto request);
+    ProfilePhotoAttachmentResultDto attach(PetProfilePhotoRequestDto request);
 }

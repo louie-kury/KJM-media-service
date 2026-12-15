@@ -28,7 +28,10 @@ public class ApplyPostAttachmentListService implements ApplyPostAttachmentList {
     public void apply(SyncPostAttachmentsRequestDto request, Set<UUID> requestedIds) {
         List<UUID> requested = request.getMediaIds();
         UUID postId = request.getPostId();
-        List<UUID> current = attachments.lockPostAttachments(postId);
+        if (attachments.lockAndCheckRetained(postId)) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        List<UUID> current = attachments.currentPostAttachments(postId);
         Map<UUID, PostAttachmentState> states = loadOwnedMedia(current, requestedIds, request.getUploaderId());
         requested.forEach(mediaId -> requireAttachable(postId, states.get(mediaId)));
         if (current.equals(requested)) {

@@ -6,16 +6,13 @@ import com.louiekury.media.storage.application.port.out.GetMediaObjectPort;
 import com.louiekury.media.storage.application.service.query.GetMediaObjectService;
 import com.louiekury.media.upload.adapter.out.board.BoardPostMediaAccessAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.PostAttachmentQueryAdapter;
-import com.louiekury.media.upload.adapter.out.mysql.PublishedMediaAccessPersistenceAdapter;
-import com.louiekury.media.upload.adapter.out.pet.PetMediaAccessAdapter;
 import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaJpaRepository;
+import com.louiekury.media.upload.adapter.out.pet.PetMediaAccessAdapter;
 import com.louiekury.media.upload.application.port.out.FindPostAttachmentsPort;
 import com.louiekury.media.upload.application.port.out.GetPetMediaAccessPort;
 import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
-import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.port.out.MemberProfilePhotoStorePort;
-import com.louiekury.media.upload.application.service.command.AbandonMediaService;
-import com.louiekury.media.upload.application.service.command.AttachPostMediaService;
+import com.louiekury.media.upload.application.service.MediaAccess;
 import com.louiekury.media.upload.application.service.query.GetPostAttachmentsService;
 import com.louiekury.media.upload.application.service.query.GetPublishedMediaService;
 import java.time.Clock;
@@ -42,8 +39,8 @@ public class PublishedMediaConfiguration {
     }
 
     @Bean
-    PublishedMediaAccessPersistenceAdapter mediaAccessStore(PublishedMediaJpaRepository repository) {
-        return new PublishedMediaAccessPersistenceAdapter(repository, Clock.systemUTC());
+    Clock mediaClock() {
+        return Clock.systemUTC();
     }
 
     @Bean
@@ -58,7 +55,7 @@ public class PublishedMediaConfiguration {
 
     @Bean
     GetPublishedMediaService getPublishedMediaService(
-        MediaAccessStorePort media,
+        MediaAccess media,
         ObjectProvider<GetPostMediaAccessPort> posts,
         MemberProfilePhotoStorePort profiles,
         GetPetMediaAccessPort pets
@@ -66,16 +63,6 @@ public class PublishedMediaConfiguration {
         return new GetPublishedMediaService(media, posts.getIfAvailable(() -> (postId, mediaId, viewerId) -> {
             throw new BusinessException(ErrorCode.MEDIA_ACCESS_UNAVAILABLE);
         }), profiles, pets);
-    }
-
-    @Bean
-    AbandonMediaService abandonMediaService(MediaAccessStorePort media) {
-        return new AbandonMediaService(media);
-    }
-
-    @Bean
-    AttachPostMediaService attachPostMediaService(MediaAccessStorePort media) {
-        return new AttachPostMediaService(media);
     }
 
     @Bean

@@ -16,7 +16,7 @@ public interface PublishedMediaJpaRepository extends JpaRepository<PublishedMedi
                 CONVERT(m.object_key USING utf8mb4) AS objectKey, m.media_usage AS mediaUsage,
                 m.file_name AS fileName, m.content_type AS contentType, m.file_size AS fileSize,
                 m.created_at AS createdAt, m.abandoned_at AS abandonedAt, a.target_type AS targetType,
-                a.target_uuid AS targetId
+                a.target_uuid AS targetId, a.uuid AS attachmentId
             FROM media m
             LEFT JOIN media_attachment a ON a.media_id = m.id
             WHERE m.uuid = :uuid AND m.deleted_at IS NULL AND CAST(m.media_usage AS BINARY) IN
@@ -34,13 +34,6 @@ public interface PublishedMediaJpaRepository extends JpaRepository<PublishedMedi
             ORDER BY COALESCE(a.sort_order, a.id), a.id
             """, nativeQuery = true)
     List<PostAttachmentRow> findPostAttachments(@Param("postIds") Collection<String> postIds);
-
-    @Modifying
-    @Query(value = """
-            INSERT INTO post_attachment_lock (post_uuid) VALUES (:postId)
-            ON DUPLICATE KEY UPDATE post_uuid = :postId
-            """, nativeQuery = true)
-    void lockPostAttachments(@Param("postId") String postId);
 
     @Query(value = """
             SELECT m.uuid

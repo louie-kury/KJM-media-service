@@ -18,6 +18,14 @@ public class S3DirectUploadCleanupAdapter implements DeleteDirectUploadObjectPor
 
     @Override
     public void deleteIfPresent(String key) {
+        deleteIfPresent(key, true);
+    }
+
+    void deleteUnversionedIfPresent(String key) {
+        deleteIfPresent(key, false);
+    }
+
+    private void deleteIfPresent(String key, boolean allowVersioned) {
         HeadObjectResponse object;
         try {
             object = client.headObject(request -> request.bucket(bucket).key(key));
@@ -30,6 +38,9 @@ public class S3DirectUploadCleanupAdapter implements DeleteDirectUploadObjectPor
         String entityTag = object.eTag();
         if (entityTag == null || entityTag.isBlank()) {
             throw new IllegalStateException("A matching ETag is required to delete a direct upload object");
+        }
+        if (!allowVersioned && object.versionId() != null) {
+            throw new IllegalStateException("Versioned photo cleanup requires a separate deletion policy");
         }
         var deletion = DeleteObjectRequest.builder().bucket(bucket).key(key).ifMatch(entityTag);
         if (object.versionId() != null) {

@@ -267,6 +267,14 @@ X-Internal-Token: <Gateway 발급 게시판 서비스 JWT>
 
 기존 V1 DB에서 [07-post-attachment-order.sql](deploy/sql/media-v1/07-post-attachment-order.sql)을 앱 배포 전에 적용합니다. 이 증분은 `media_attachment.sort_order`와 InnoDB의 `post_attachment_lock`을 추가하며, 정렬값이 비어 있는 기존 POST 첨부에만 첨부 ID를 채웁니다. 재실행할 수 있으며 이미 설정된 순서는 유지됩니다. 적용 후 두 구조와 기존 정렬을 확인합니다.
 
+### #106 사진 보관 및 정리 증분 적용
+
+운영 배포 전에 V1 DB에 [09-post-photo-retention.sql](deploy/sql/media-v1/09-post-photo-retention.sql)과 [10-photo-cleanup.sql](deploy/sql/media-v1/10-photo-cleanup.sql)을 순서대로 적용합니다. 자동 배포가 시작되는 main 머지 전에 적용 상태를 확인합니다.
+
+회원·반려동물의 내부 사진 연결과 연결 조회 응답은 `data.attachmentId`를 반환합니다. 게시글 보관은 게시판 내부 토큰으로 `PUT /api/internal/posts/{postId}/attachments/retention`을 호출하며, 성공 응답은 204입니다. 기존 첨부는 유지하고 보관 이후의 첨부 추가·변경을 거절합니다. 보관 요청 전에 처리된 구형 빈 목록 PUT의 연결은 별도 대조가 필요합니다.
+
+`media.photo-cleanup.enabled`는 기본 비활성입니다. 현재 배치는 배포 후 새로 명시적으로 포기한 사진만 포기 확정 후 24시간부터 처리합니다. 게시글 연결 해제 기록과 기존 포기 기록은 배치에서 제외합니다. 운영 활성화는 버킷의 버전 관리 상태, `s3:GetBucketVersioning`을 포함한 S3 접근 권한, 신고 증거 보관 기준과 구버전 게시판 작업 처리를 확인한 후 별도로 승인합니다.
+
 미디어 DB 계정에는 기존 접근 권한과 함께 `media_attachment`의 `UPDATE`·`DELETE`, `post_attachment_lock`의 `INSERT`·`UPDATE`가 필요합니다. `SHOW GRANTS`로 실제 계정을 확인합니다. 모든 Media 쓰기 인스턴스가 새 버전으로 전환되고 PUT·GET과 Board의 삭제 작업 테이블·활성화 조건을 확인한 뒤 Board의 교체 설정을 켭니다.
 
 ## 테스트 코드 개발 참고

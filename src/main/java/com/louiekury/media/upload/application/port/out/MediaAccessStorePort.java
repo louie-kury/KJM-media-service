@@ -1,16 +1,18 @@
 package com.louiekury.media.upload.application.port.out;
 
+import com.louiekury.media.upload.application.model.LockedMediaAccess;
 import com.louiekury.media.upload.application.model.MediaAccessEntry;
-import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import java.util.Optional;
 import java.util.UUID;
 
 public interface MediaAccessStorePort {
     Optional<MediaAccessEntry> find(UUID mediaId);
 
-    void abandon(UUID mediaId, UUID uploaderId);
+    Optional<LockedMediaAccess> lockAccess(UUID mediaId);
 
-    void attachPost(UUID mediaId, UUID uploaderId, UUID postId);
+    void markAbandoned(long id);
 
-    UploadMediaResultDto attachProfile(UUID mediaId, UUID accountId);
+    void appendPostPhoto(UUID postId, long id);
+
+    UUID insertProfilePhoto(long id, String targetType, UUID targetId);
 }

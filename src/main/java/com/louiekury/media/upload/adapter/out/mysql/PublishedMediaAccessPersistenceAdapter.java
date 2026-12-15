@@ -1,39 +1,50 @@
 package com.louiekury.media.upload.adapter.out.mysql;
 
-import com.louiekury.media.domain.exception.BusinessException;
-import com.louiekury.media.domain.exception.ErrorCode;
 import com.louiekury.media.shared.MediaUsage;
+import com.louiekury.media.upload.adapter.out.mysql.repository.PhotoCleanupJpaRepository;
+import com.louiekury.media.upload.adapter.out.mysql.repository.PostAttachmentLockJpaRepository;
 import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaAccessRow;
 import com.louiekury.media.upload.adapter.out.mysql.repository.PublishedMediaJpaRepository;
+import com.louiekury.media.upload.application.model.LockedMediaAccess;
 import com.louiekury.media.upload.application.model.MediaAccessEntry;
 import com.louiekury.media.upload.application.model.PostAttachmentState;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
-import com.louiekury.media.upload.application.port.out.PetProfilePhotoStorePort;
+import com.louiekury.media.upload.application.port.out.PostAttachmentRetentionPort;
 import com.louiekury.media.upload.application.port.out.SyncPostAttachmentsPort;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.stereotype.Component;
 
+@Component
 public class PublishedMediaAccessPersistenceAdapter
-    implements MediaAccessStorePort, PetProfilePhotoStorePort, SyncPostAttachmentsPort {
+    implements
+        MediaAccessStorePort,
+        PostAttachmentRetentionPort,
+        SyncPostAttachmentsPort {
     private final PublishedMediaJpaRepository repository;
+    private final PostAttachmentLockJpaRepository postLocks;
+    private final PhotoCleanupJpaRepository cleanup;
     private final Clock clock;
 
-    public PublishedMediaAccessPersistenceAdapter(PublishedMediaJpaRepository repository, Clock clock) {
+    public PublishedMediaAccessPersistenceAdapter(
+        PublishedMediaJpaRepository repository,
+        PostAttachmentLockJpaRepository postLocks,
+        PhotoCleanupJpaRepository cleanup,
+        Clock clock
+    ) {
         this.repository = repository;
+        this.postLocks = postLocks;
+        this.cleanup = cleanup;
         this.clock = clock;
     }
 
     @Override
-    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
     public Optional<MediaAccessEntry> find(UUID mediaId) {
         return repository
             .findAccessRow(mediaId.toString())
@@ -42,72 +53,51 @@ public class PublishedMediaAccessPersistenceAdapter
     }
 
     @Override
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void abandon(UUID mediaId, UUID uploaderId) {
-        PublishedMediaAccessRow row = lockOwned(mediaId, uploaderId);
-        if (row.getTargetType() != null) {
-            throw new BusinessException(ErrorCode.MEDIA_IN_USE);
-        }
-        if (row.getAbandonedAt() == null) {
-            repository.markAbandoned(row.getId(), now());
-        }
+    public Optional<LockedMediaAccess> lockAccess(UUID mediaId) {
+        String id = mediaId.toString();
+        // Lock the parent before the first consistent read so competing writers observe committed attachments.
+        return repository
+            .lockMediaId(id)
+            .flatMap(lockedId -> repository.findAccessRow(id))
+            .map(row -> new LockedMediaAccess(row.getId(), toEntry(row), row.getAbandonedAt() != null));
     }
 
     @Override
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void attachPost(UUID mediaId, UUID uploaderId, UUID postId) {
-        repository.lockPostAttachments(postId.toString());
-        attach(mediaId, uploaderId, postId, "POST", MediaUsage.POST_ATTACHMENT);
+    public void markAbandoned(long id) {
+        LocalDateTime abandonedAt = now();
+        repository.markAbandoned(id, abandonedAt);
+        cleanup.recordExplicitPhotoAbandon(id, abandonedAt);
     }
 
     @Override
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public UploadMediaResultDto attachProfile(UUID mediaId, UUID accountId) {
-        return toEntry(attach(mediaId, accountId, accountId, "PROFILE", MediaUsage.MEMBER_PROFILE)).getDetail();
+    public void appendPostPhoto(UUID postId, long id) {
+        addPostAttachment(postId, id, repository.nextPostAttachmentOrder(postId.toString()));
     }
 
     @Override
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public UploadMediaResultDto attachPetPhoto(UUID mediaId, UUID ownerId, UUID petId) {
-        return toEntry(attach(mediaId, ownerId, petId, "PET", MediaUsage.PET_PROFILE)).getDetail();
-    }
-
-    private PublishedMediaAccessRow attach(
-        UUID mediaId,
-        UUID uploaderId,
-        UUID targetId,
-        String targetType,
-        MediaUsage usage
-    ) {
-        Objects.requireNonNull(targetId);
-        PublishedMediaAccessRow row = lockOwned(mediaId, uploaderId);
-        if (row.getAbandonedAt() != null || !usage.name().equals(row.getMediaUsage())) {
-            throw new BusinessException(ErrorCode.NOT_FOUND);
-        }
-        if (row.getTargetType() == null) {
-            if ("POST".equals(targetType)) {
-                addPostAttachment(targetId, row.getId(), repository.nextPostAttachmentOrder(targetId.toString()));
-            } else {
-                repository
-                    .insertAttachment(
-                        row.getId(),
-                        UUID.randomUUID().toString(),
-                        targetType,
-                        targetId.toString(),
-                        now()
-                    );
-            }
-        } else if (!targetType.equals(row.getTargetType()) || !targetId.toString().equals(row.getTargetId())) {
-            throw new BusinessException(ErrorCode.MEDIA_IN_USE);
-        }
-        return row;
+    public UUID insertProfilePhoto(long id, String targetType, UUID targetId) {
+        UUID attachmentId = UUID.randomUUID();
+        repository.insertAttachment(id, attachmentId.toString(), targetType, targetId.toString(), now());
+        return attachmentId;
     }
 
     @Override
-    public List<UUID> lockPostAttachments(UUID postId) {
+    public boolean lockAndCheckRetained(UUID postId) {
         String postUuid = postId.toString();
-        repository.lockPostAttachments(postUuid);
-        return repository.findCurrentPostAttachmentIds(postUuid).stream().map(UUID::fromString).toList();
+        postLocks.lockPostAttachments(postUuid);
+        return postLocks.readPostAttachmentRetained(postUuid).intValue() != 0;
+    }
+
+    @Override
+    public List<UUID> currentPostAttachments(UUID postId) {
+        return repository.findCurrentPostAttachmentIds(postId.toString()).stream().map(UUID::fromString).toList();
+    }
+
+    @Override
+    public void retain(UUID postId) {
+        String postUuid = postId.toString();
+        postLocks.lockPostAttachments(postUuid);
+        postLocks.retainPostAttachments(postUuid);
     }
 
     @Override
@@ -130,9 +120,11 @@ public class PublishedMediaAccessPersistenceAdapter
 
     @Override
     public void retirePostAttachment(UUID postId, long mediaId) {
-        repository.deletePostAttachment(postId.toString(), mediaId);
-        // Keep the original while retention and safe deletion eligibility are unknown.
-        repository.markAbandoned(mediaId, now());
+        String postUuid = postId.toString();
+        LocalDateTime releasedAt = now();
+        cleanup.recordPostPhotoRelease(postUuid, mediaId, releasedAt);
+        repository.deletePostAttachment(postUuid, mediaId);
+        repository.markAbandoned(mediaId, releasedAt);
     }
 
     @Override
@@ -143,16 +135,6 @@ public class PublishedMediaAccessPersistenceAdapter
     @Override
     public void reorderPostAttachment(UUID postId, long mediaId, long sortOrder) {
         repository.reorderPostAttachment(postId.toString(), mediaId, sortOrder);
-    }
-
-    private PublishedMediaAccessRow lockOwned(UUID mediaId, UUID uploaderId) {
-        String id = mediaId.toString();
-        // Both writers lock the same parent before establishing their first consistent-read snapshot.
-        repository.lockMediaId(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        return repository
-            .findAccessRow(id)
-            .filter(row -> uploaderId.toString().equals(row.getUploaderId()))
-            .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
     }
 
     private LocalDateTime now() {
@@ -174,7 +156,8 @@ public class PublishedMediaAccessPersistenceAdapter
             UUID.fromString(row.getUploaderId()),
             row.getObjectKey(),
             row.getTargetType(),
-            row.getTargetId() == null ? null : UUID.fromString(row.getTargetId())
+            row.getTargetId() == null ? null : UUID.fromString(row.getTargetId()),
+            row.getAttachmentId() == null ? null : UUID.fromString(row.getAttachmentId())
         );
     }
 }
