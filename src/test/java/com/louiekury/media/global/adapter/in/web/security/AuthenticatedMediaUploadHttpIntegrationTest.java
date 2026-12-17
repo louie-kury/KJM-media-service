@@ -18,9 +18,11 @@ import com.louiekury.media.upload.application.model.PostMediaAccess;
 import com.louiekury.media.upload.application.port.in.command.AbandonMediaUseCase;
 import com.louiekury.media.upload.application.port.in.command.AttachPostMediaUseCase;
 import com.louiekury.media.upload.application.port.in.command.ManageProfilePhotoUseCase;
+import com.louiekury.media.upload.application.port.in.command.PostAttachmentOperationUseCase;
 import com.louiekury.media.upload.application.port.in.command.RetainPostPhotosUseCase;
 import com.louiekury.media.upload.application.port.in.command.UploadMediaUseCase;
 import com.louiekury.media.upload.application.port.in.dto.ProfilePhotoAttachmentResultDto;
+import com.louiekury.media.upload.application.port.in.dto.SyncPostAttachmentsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
@@ -439,7 +441,31 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
             MediaAccess,
             AbandonMediaUseCase,
             AttachPostMediaUseCase,
+            PostAttachmentOperationUseCase,
             ManageProfilePhotoUseCase {
+        @Override
+        public void link(String key, UUID postId, UUID mediaId, UUID uploaderId) {
+            assertEquals("board-1", key);
+            attachPostMedia(postId, mediaId, uploaderId);
+        }
+
+        @Override
+        public void retain(String key, UUID postId) {
+            assertEquals("board-3", key);
+            RETAINED_POST.set(postId);
+        }
+
+        @Override
+        public void replace(String key, SyncPostAttachmentsRequestDto request) {
+            assertEquals("board-2", key);
+            assertEquals(POST_ID, request.getPostId());
+            assertEquals(ACCOUNT_ID, request.getUploaderId());
+            ATTACHMENT_ATTEMPTS.incrementAndGet();
+            throw new BusinessException(
+                request.getMediaIds().size() == 6 ? ErrorCode.INVALID_UPLOAD_INPUT : ErrorCode.IDEMPOTENCY_CONFLICT
+            );
+        }
+
         @Override
         public ProfilePhotoAttachmentResultDto attach(UUID accountId, UUID mediaId) {
             var entry = find(mediaId).orElseThrow();
@@ -876,6 +902,43 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
             );
         }
         assertEquals(0, ATTACHMENT_ATTEMPTS.get());
+    }
+
+    @Test
+    @DisplayName("게시글 작업 키를 입력 포트에 전달하고 개수 초과와 키 충돌 응답을 구분한다")
+    void forwardsKeyedPostOperationsAndMapsRejectedRequests() throws Exception {
+        publishEntry(false);
+        URI server = serverUri(context);
+        String token = boardServiceToken("board-service", "post-attachments:link");
+        var link = attachmentRequest(server, POST_ID, attachmentBody(MEDIA_ID, ACCOUNT_ID))
+            .header("X-Internal-Token", token)
+            .header("Idempotency-Key", "board-1");
+        assertEquals(204, send(link).statusCode());
+        assertEquals(Map.of(MEDIA_ID, POST_ID), ATTACHMENTS);
+        for (int size : List.of(6, 5)) {
+            String ids = java.util.stream.IntStream
+                .range(0, size)
+                .mapToObj(index -> "\"" + new UUID(0, index) + "\"")
+                .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+            var response = send(
+                replacementRequest(server, POST_ID, replacementBody(ids))
+                    .header("X-Internal-Token", token)
+                    .header("Idempotency-Key", "board-2")
+            );
+            assertEquals(size == 6 ? 400 : 409, response.statusCode(), response.body());
+            assertEquals(
+                size == 6 ? "INVALID_UPLOAD_INPUT" : "IDEMPOTENCY_CONFLICT",
+                JsonMapper.builder().build().readTree(response.body()).path("code").asString()
+            );
+        }
+        assertEquals(3, ATTACHMENT_ATTEMPTS.get());
+        var retention = HttpRequest
+            .newBuilder(server.resolve("/api/internal/posts/" + POST_ID + "/attachments/retention"))
+            .header("X-Internal-Token", token)
+            .header("Idempotency-Key", "board-3")
+            .PUT(HttpRequest.BodyPublishers.noBody());
+        assertEquals(204, send(retention).statusCode());
+        assertEquals(POST_ID, RETAINED_POST.get());
     }
 
     @Test

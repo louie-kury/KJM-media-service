@@ -21,6 +21,10 @@ public class SyncPostAttachmentsService implements SyncPostAttachmentsUseCase {
 
     @Override
     public void sync(SyncPostAttachmentsRequestDto request) {
+        applyPostAttachmentListService.apply(request, validate(request));
+    }
+
+    static Set<UUID> validate(SyncPostAttachmentsRequestDto request) {
         List<UUID> requested = request.getMediaIds();
         if (request.getPostId() == null || request.getUploaderId() == null || requested == null
             || requested.size() > SyncPostAttachmentsRequestDto.MAX_ATTACHMENTS
@@ -32,6 +36,6 @@ public class SyncPostAttachmentsService implements SyncPostAttachmentsUseCase {
             throw new BusinessException(ErrorCode.INVALID_UPLOAD_INPUT);
         }
 
-        applyPostAttachmentListService.apply(request, requestedIds);
+        return requestedIds;
     }
 }

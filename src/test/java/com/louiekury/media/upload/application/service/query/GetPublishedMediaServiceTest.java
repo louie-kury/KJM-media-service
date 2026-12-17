@@ -171,7 +171,8 @@ class GetPublishedMediaServiceTest {
                 boolean withdrawn,
                 UUID eventId,
                 int partition,
-                long offset
+                long offset,
+                java.time.Instant occurredAt
             ) {
                 fail();
             }

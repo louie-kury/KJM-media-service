@@ -12,7 +12,9 @@ public interface SyncPostAttachmentsPort {
 
     Optional<PostAttachmentState> lockMedia(UUID mediaId);
 
-    void retirePostAttachment(UUID postId, long mediaId);
+    void appendPostPhoto(UUID postId, long id);
+
+    void retirePostAttachment(UUID postId, long mediaId, boolean keyed);
 
     void addPostAttachment(UUID postId, long mediaId, long sortOrder);
 

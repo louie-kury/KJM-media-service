@@ -30,8 +30,16 @@ public class PhotoCleanupPersistenceAdapter implements CleanupPhotosPort {
 
     @Override
     public boolean claim(long mediaId, Instant cutoff, Instant now, Instant claimUntil, UUID claimToken) {
-        return repository
-            .claimAbandonedPhoto(mediaId, utc(cutoff), utc(now), utc(claimUntil), claimToken.toString()) == 1;
+        if (repository.lockCleanupMedia(mediaId) == null || repository
+            .claimAbandonedPhoto(mediaId, utc(cutoff), utc(now), utc(claimUntil), claimToken.toString()) != 1) {
+            return false;
+        }
+        // Finalize the exact claimed connection before releasing the row lock for S3.
+        if (repository.abandonClaimedMemberPhoto(mediaId, utc(now)) == 1
+            && repository.detachClaimedMemberPhoto(mediaId) != 1) {
+            throw new IllegalStateException("Claimed member attachment has changed");
+        }
+        return true;
     }
 
     @Override

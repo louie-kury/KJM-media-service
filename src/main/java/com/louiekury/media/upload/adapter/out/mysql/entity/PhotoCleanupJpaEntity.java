@@ -24,6 +24,9 @@ public class PhotoCleanupJpaEntity {
     @Column(name = "released_attachment_uuid", length = 36)
     private String releasedAttachmentUuid;
 
+    @Column(name = "blocked_profile_offset")
+    private Long blockedProfileOffset;
+
     @Column(name = "released_at", nullable = false)
     private LocalDateTime releasedAt;
 

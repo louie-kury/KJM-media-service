@@ -13,6 +13,7 @@ import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.port.out.PostAttachmentRetentionPort;
 import com.louiekury.media.upload.application.port.out.SyncPostAttachmentsPort;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
@@ -75,6 +76,21 @@ public class PublishedMediaAccessPersistenceAdapter
     }
 
     @Override
+    public void markMemberReuse(long id) {
+        repository.markMemberReuse(id);
+    }
+
+    @Override
+    public void recordMemberRelease(UUID accountId, UUID attachmentId, Instant releasedAt) {
+        cleanup
+            .recordMemberRelease(
+                accountId.toString(),
+                attachmentId.toString(),
+                LocalDateTime.ofInstant(releasedAt.truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC)
+            );
+    }
+
+    @Override
     public UUID insertProfilePhoto(long id, String targetType, UUID targetId) {
         UUID attachmentId = UUID.randomUUID();
         repository.insertAttachment(id, attachmentId.toString(), targetType, targetId.toString(), now());
@@ -119,10 +135,10 @@ public class PublishedMediaAccessPersistenceAdapter
     }
 
     @Override
-    public void retirePostAttachment(UUID postId, long mediaId) {
+    public void retirePostAttachment(UUID postId, long mediaId, boolean keyed) {
         String postUuid = postId.toString();
         LocalDateTime releasedAt = now();
-        cleanup.recordPostPhotoRelease(postUuid, mediaId, releasedAt);
+        cleanup.recordPostPhotoRelease(postUuid, mediaId, releasedAt, keyed ? "POST_RELEASE_KEYED" : "POST_RELEASE");
         repository.deletePostAttachment(postUuid, mediaId);
         repository.markAbandoned(mediaId, releasedAt);
     }

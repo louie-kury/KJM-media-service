@@ -7,12 +7,10 @@ import com.louiekury.media.upload.application.model.LockedMediaAccess;
 import com.louiekury.media.upload.application.model.MediaAccessEntry;
 import com.louiekury.media.upload.application.port.in.command.AbandonMediaUseCase;
 import com.louiekury.media.upload.application.port.in.command.AttachPetProfilePhotoUseCase;
-import com.louiekury.media.upload.application.port.in.command.AttachPostMediaUseCase;
 import com.louiekury.media.upload.application.port.in.command.ManageProfilePhotoUseCase;
 import com.louiekury.media.upload.application.port.in.dto.PetProfilePhotoRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.ProfilePhotoAttachmentResultDto;
 import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
-import com.louiekury.media.upload.application.port.out.SyncPostAttachmentsPort;
 import com.louiekury.media.upload.application.service.MediaAccess;
 import java.util.Objects;
 import java.util.Optional;
@@ -26,15 +24,12 @@ public class PublishedMediaAccessService
     implements
         MediaAccess,
         AbandonMediaUseCase,
-        AttachPostMediaUseCase,
         ManageProfilePhotoUseCase,
         AttachPetProfilePhotoUseCase {
     private final MediaAccessStorePort media;
-    private final SyncPostAttachmentsPort posts;
 
-    public PublishedMediaAccessService(MediaAccessStorePort media, SyncPostAttachmentsPort posts) {
+    public PublishedMediaAccessService(MediaAccessStorePort media) {
         this.media = media;
-        this.posts = posts;
     }
 
     @Override
@@ -52,18 +47,6 @@ public class PublishedMediaAccessService
         }
         if (!state.isAbandoned()) {
             media.markAbandoned(state.getId());
-        }
-    }
-
-    @Override
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void attachPostMedia(UUID postId, UUID mediaId, UUID uploaderId) {
-        if (posts.lockAndCheckRetained(postId)) {
-            throw new BusinessException(ErrorCode.NOT_FOUND);
-        }
-        LockedMediaAccess state = requireAttachable(mediaId, uploaderId, postId, "POST", MediaUsage.POST_ATTACHMENT);
-        if (state.getEntry().getTargetType() == null) {
-            media.appendPostPhoto(postId, state.getId());
         }
     }
 
@@ -94,6 +77,10 @@ public class PublishedMediaAccessService
     ) {
         LockedMediaAccess state = requireAttachable(mediaId, ownerId, targetId, type, usage);
         MediaAccessEntry entry = state.getEntry();
+        if (usage == MediaUsage.MEMBER_PROFILE && entry.getAttachmentId() != null) {
+            // A retried PUT and a new use of the same attachment have no distinct generation.
+            media.markMemberReuse(state.getId());
+        }
         UUID attachmentId = entry.getTargetType() == null
             ? media.insertProfilePhoto(state.getId(), type, targetId)
             : entry.getAttachmentId();

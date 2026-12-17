@@ -1,15 +1,18 @@
 package com.louiekury.media.upload.adapter.in.kafka;
 
 import com.louiekury.media.upload.application.port.in.command.ApplyMemberProfilePhotoUseCase;
+import java.time.Instant;
 import java.util.UUID;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
+@Lazy(false)
 @ConditionalOnProperty(name = "media.member-profile.consumer-enabled", havingValue = "true")
 public class MemberProfilePhotoListener {
     private static final String TOPIC = "member.profile.v1";
@@ -40,23 +43,13 @@ public class MemberProfilePhotoListener {
             }
             throw new IllegalArgumentException("Member profile snapshot is missing profileMediaId");
         }
-        UUID accountId = requireUuid(event.path("aggregateUuid").asText());
-        if (!accountId.equals(requireUuid(record.key()))) {
-            throw new IllegalArgumentException("Member profile event key differs from the account ID");
-        }
-        UUID eventId = requireUuid(event.path("eventId").asText());
-        UUID mediaId = withdrawn || media.isNull() ? null : requireUuid(media.asText());
-        photos.apply(accountId, mediaId, withdrawn, eventId, record.partition(), record.offset());
-    }
-
-    private static UUID requireUuid(String value) {
-        if (value == null) {
-            throw new IllegalArgumentException("Member profile event UUID is required");
-        }
-        UUID uuid = UUID.fromString(value);
-        if (!uuid.toString().equalsIgnoreCase(value)) {
-            throw new IllegalArgumentException("Invalid member profile event UUID");
-        }
-        return uuid;
+        UUID accountId = MemberEvent.requireAccount(event, record.key());
+        UUID eventId = MemberEvent.requireUuid(event.path("eventId").asText());
+        UUID mediaId = withdrawn || media.isNull() ? null : MemberEvent.requireUuid(media.asText());
+        JsonNode timestamp = event.path("occurredAt");
+        Instant occurredAt = mediaId == null || timestamp.isMissingNode() || timestamp.isNull()
+            ? null
+            : Instant.parse(timestamp.asText());
+        photos.apply(accountId, mediaId, withdrawn, eventId, record.partition(), record.offset(), occurredAt);
     }
 }
