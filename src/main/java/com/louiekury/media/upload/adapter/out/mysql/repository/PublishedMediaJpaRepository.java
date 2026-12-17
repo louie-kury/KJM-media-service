@@ -16,7 +16,7 @@ public interface PublishedMediaJpaRepository extends JpaRepository<PublishedMedi
                 CONVERT(m.object_key USING utf8mb4) AS objectKey, m.media_usage AS mediaUsage,
                 m.file_name AS fileName, m.content_type AS contentType, m.file_size AS fileSize,
                 m.created_at AS createdAt, m.abandoned_at AS abandonedAt, a.target_type AS targetType,
-                a.target_uuid AS targetId
+                a.target_uuid AS targetId, a.uuid AS attachmentId
             FROM media m
             LEFT JOIN media_attachment a ON a.media_id = m.id
             WHERE m.uuid = :uuid AND m.deleted_at IS NULL AND CAST(m.media_usage AS BINARY) IN
@@ -34,13 +34,6 @@ public interface PublishedMediaJpaRepository extends JpaRepository<PublishedMedi
             ORDER BY COALESCE(a.sort_order, a.id), a.id
             """, nativeQuery = true)
     List<PostAttachmentRow> findPostAttachments(@Param("postIds") Collection<String> postIds);
-
-    @Modifying
-    @Query(value = """
-            INSERT INTO post_attachment_lock (post_uuid) VALUES (:postId)
-            ON DUPLICATE KEY UPDATE post_uuid = :postId
-            """, nativeQuery = true)
-    void lockPostAttachments(@Param("postId") String postId);
 
     @Query(value = """
             SELECT m.uuid
@@ -93,6 +86,17 @@ public interface PublishedMediaJpaRepository extends JpaRepository<PublishedMedi
     @Modifying
     @Query(value = "UPDATE media SET abandoned_at = :now, updated_at = :now WHERE id = :id", nativeQuery = true)
     void markAbandoned(@Param("id") long id, @Param("now") LocalDateTime now);
+
+    @Modifying
+    @Query(value = """
+            UPDATE media_attachment a
+            LEFT JOIN media_photo_cleanup c ON c.media_id = a.media_id AND c.source = 'MEMBER_RELEASE'
+            LEFT JOIN member_profile_photo p ON p.account_uuid = a.target_uuid
+                AND p.last_event_uuid = '00000000-0000-0000-0000-000000000000'
+            SET a.member_reused = TRUE, c.blocked_profile_offset = COALESCE(p.kafka_offset, -1)
+            WHERE a.media_id = :mediaId AND a.target_type = 'PROFILE' AND a.member_reused = FALSE
+            """, nativeQuery = true)
+    void markMemberReuse(@Param("mediaId") long mediaId);
 
     @Modifying
     @Query(value = """

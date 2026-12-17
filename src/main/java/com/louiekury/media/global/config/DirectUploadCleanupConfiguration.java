@@ -10,6 +10,7 @@ import com.louiekury.media.upload.application.service.command.CleanDirectUploads
 import java.time.Clock;
 import java.time.Duration;
 import javax.sql.DataSource;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -25,11 +26,6 @@ public class DirectUploadCleanupConfiguration {
     private static final Duration S3_CALL_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration MINIMUM_CLAIM_LEASE = S3_CALL_TIMEOUT.multipliedBy(2).plusSeconds(5);
 
-    @Bean
-    Clock directUploadCleanupClock() {
-        return Clock.systemUTC();
-    }
-
     @Bean(destroyMethod = "close")
     S3Client directUploadCleanupClient(@Value("${media.s3.region}") String region) {
         return S3Client
@@ -43,7 +39,7 @@ public class DirectUploadCleanupConfiguration {
 
     @Bean
     DeleteDirectUploadObjectPort deleteDirectUploadObject(
-        S3Client directUploadCleanupClient,
+        @Qualifier("directUploadCleanupClient") S3Client directUploadCleanupClient,
         @Value("${media.s3.bucket}") String bucket
     ) {
         return new S3DirectUploadCleanupAdapter(directUploadCleanupClient, bucket);

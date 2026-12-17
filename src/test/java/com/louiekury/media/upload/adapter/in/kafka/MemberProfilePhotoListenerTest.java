@@ -1,5 +1,6 @@
 package com.louiekury.media.upload.adapter.in.kafka;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -19,8 +20,8 @@ class MemberProfilePhotoListenerTest {
     private final List<AppliedEvent> applied = new ArrayList<>();
     private final MemberProfilePhotoListener listener = new MemberProfilePhotoListener(
         JsonMapper.builder().build(),
-        (id, media, withdrawn, event, partition, offset) -> applied
-            .add(new AppliedEvent(id, media, withdrawn, event, partition, offset))
+        (id, media, withdrawn, event, partition, offset, occurredAt) -> applied
+            .add(new AppliedEvent(id, media, withdrawn, event, partition, offset, occurredAt))
     );
 
     @Test
@@ -33,9 +34,9 @@ class MemberProfilePhotoListenerTest {
         assertEquals(
             List
                 .of(
-                    new AppliedEvent(account, photo, false, eventId, 2, 9),
-                    new AppliedEvent(account, null, false, eventId, 2, 10),
-                    new AppliedEvent(account, null, true, eventId, 2, 11)
+                    new AppliedEvent(account, photo, false, eventId, 2, 9, null),
+                    new AppliedEvent(account, null, false, eventId, 2, 10, null),
+                    new AppliedEvent(account, null, true, eventId, 2, 11, null)
                 ),
             applied
         );
@@ -66,6 +67,18 @@ class MemberProfilePhotoListenerTest {
         return new ConsumerRecord<>("member.profile.v1", 2, offset, key.toString(), value);
     }
 
-    private record AppliedEvent(UUID account, UUID media, boolean withdrawn, UUID event, int partition, long offset) {
+    @Test
+    @DisplayName("스냅샷의 발생 시각은 Kafka 수신 시각으로 바꾸지 않고 전달한다")
+    void forwardsSnapshotOccurrenceTime() {
+        String value = """
+            {"eventType":"member.profile.updated","aggregateUuid":"%s","eventId":"%s",
+             "occurredAt":"2026-12-16T01:00:02.123456Z","payload":{"profileMediaId":"%s"}}
+            """.formatted(account, eventId, photo);
+        listener.consume(new ConsumerRecord<>("member.profile.v1", 2, 15, account.toString(), value));
+        assertEquals(Instant.parse("2026-12-16T01:00:02.123456Z"), applied.get(0).occurredAt());
+    }
+
+    private record AppliedEvent(UUID account, UUID media, boolean withdrawn, UUID event, int partition, long offset,
+        Instant occurredAt) {
     }
 }

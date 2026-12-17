@@ -9,13 +9,17 @@ import com.louiekury.media.storage.adapter.out.client.S3MediaObjectStorageAdapte
 import com.louiekury.media.storage.application.StorageException;
 import com.louiekury.media.storage.application.StorageFailure;
 import com.louiekury.media.storage.application.model.ObservedObject;
-import com.louiekury.media.upload.adapter.in.kafka.MemberProfilePhotoListener;
 import com.louiekury.media.upload.application.model.DirectUploadCleanupClaim;
+import com.louiekury.media.upload.application.port.in.command.AbandonMediaUseCase;
 import com.louiekury.media.upload.application.port.in.command.ApplyMemberProfilePhotoUseCase;
 import com.louiekury.media.upload.application.port.in.command.AttachPetProfilePhotoUseCase;
+import com.louiekury.media.upload.application.port.in.command.AttachPostMediaUseCase;
 import com.louiekury.media.upload.application.port.in.command.CleanDirectUploadsUseCase;
 import com.louiekury.media.upload.application.port.in.command.DirectUploadUseCase;
 import com.louiekury.media.upload.application.port.in.command.ManageProfilePhotoUseCase;
+import com.louiekury.media.upload.application.port.in.command.PostAttachmentOperationUseCase;
+import com.louiekury.media.upload.application.port.in.command.ReleaseMemberPhotoUseCase;
+import com.louiekury.media.upload.application.port.in.command.RetainPostPhotosUseCase;
 import com.louiekury.media.upload.application.port.in.command.SyncPostAttachmentsUseCase;
 import com.louiekury.media.upload.application.port.in.command.UploadMediaUseCase;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
@@ -27,10 +31,11 @@ import com.louiekury.media.upload.application.port.in.query.GetProfilePhotoAttac
 import com.louiekury.media.upload.application.port.in.query.GetPublishedMediaUseCase;
 import com.louiekury.media.upload.application.port.out.DeleteDirectUploadObjectPort;
 import com.louiekury.media.upload.application.port.out.FindPostAttachmentsPort;
-import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.port.out.MemberProfilePhotoStorePort;
 import com.louiekury.media.upload.application.port.out.PresignDirectUploadPort;
+import com.louiekury.media.upload.application.service.MediaAccess;
 import com.louiekury.media.upload.application.service.command.CleanDirectUploadsService;
+import com.louiekury.media.upload.application.service.command.PhotoCleanupTransactions;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -46,6 +51,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -413,9 +419,19 @@ class MediaV1MySqlIntegrationTest {
                 );
                 execute(db, "DROP TRIGGER reject_pet_attachment_insert");
 
-                assertEquals(photo.getMediaId(), attach.attach(request).getMediaId());
-                assertEquals(photo.getMediaId(), attach.attach(request).getMediaId());
-                assertEquals(photo.getMediaId(), lookup.getAttachment(request).getMediaId());
+                var firstAttachment = attach.attach(request);
+                var retriedAttachment = attach.attach(request);
+                var queriedAttachment = lookup.getAttachment(request);
+                assertEquals(photo.getMediaId(), firstAttachment.getMediaId());
+                assertEquals(photo.getMediaId(), retriedAttachment.getMediaId());
+                assertEquals(photo.getMediaId(), queriedAttachment.getMediaId());
+                UUID persistedAttachmentId = UUID
+                    .fromString(
+                        single(db, "SELECT uuid FROM media_attachment WHERE target_type = 'PET'", String.class)
+                    );
+                assertEquals(persistedAttachmentId, firstAttachment.getAttachmentId());
+                assertEquals(persistedAttachmentId, retriedAttachment.getAttachmentId());
+                assertEquals(persistedAttachmentId, queriedAttachment.getAttachmentId());
                 assertEquals(1L, count(db, "SELECT COUNT(*) FROM media_attachment WHERE target_type = 'PET'"));
                 var otherPet = new PetProfilePhotoRequestDto(UUID.randomUUID(), photo.getMediaId(), OWNER);
                 assertEquals(
@@ -433,46 +449,49 @@ class MediaV1MySqlIntegrationTest {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
             run(db, "05-direct-upload-usage.sql");
-            run(db, "06-member-profile-photo.sql");
+            migratePhotoCleanup(db);
             try (var storage = new MemoryStorage();
                 var app = openApplication(db.getCatalog(), storage, PROFILE_WRITE)) {
                 var uploads = app.getBean(DirectUploadUseCase.class);
-                var media = app.getBean(MediaAccessStorePort.class);
+                var profilePhotos = app.getBean(ManageProfilePhotoUseCase.class);
                 var profileState = app.getBean(MemberProfilePhotoStorePort.class);
                 var events = app.getBean(ApplyMemberProfilePhotoUseCase.class);
                 UUID first = uploadProfile(uploads, storage, "current-profile-first");
                 UUID second = uploadProfile(uploads, storage, "current-profile-second");
                 assertEquals(
                     ErrorCode.NOT_FOUND,
-                    assertThrows(BusinessException.class, () -> media.attachProfile(first, UUID.randomUUID()))
+                    assertThrows(BusinessException.class, () -> profilePhotos.attach(UUID.randomUUID(), first))
                         .getErrorCode()
                 );
                 assertEquals(
                     ErrorCode.NOT_FOUND,
-                    assertThrows(BusinessException.class, () -> media.attachProfile(OLD_MEDIA, OWNER)).getErrorCode()
+                    assertThrows(BusinessException.class, () -> profilePhotos.attach(OWNER, OLD_MEDIA)).getErrorCode()
                 );
                 assertEquals(
                     ErrorCode.NOT_FOUND,
-                    assertThrows(BusinessException.class, () -> media.attachProfile(UUID.randomUUID(), OWNER))
+                    assertThrows(BusinessException.class, () -> profilePhotos.attach(OWNER, UUID.randomUUID()))
                         .getErrorCode()
                 );
-                media.attachProfile(first, OWNER);
-                media.attachProfile(first, OWNER);
-                media.attachProfile(second, OWNER);
+                UUID firstAttachmentId = profilePhotos.attach(OWNER, first).getAttachmentId();
+                assertEquals(firstAttachmentId, profilePhotos.attach(OWNER, first).getAttachmentId());
+                UUID secondAttachmentId = profilePhotos.attach(OWNER, second).getAttachmentId();
+                assertNotNull(firstAttachmentId);
+                assertNotNull(secondAttachmentId);
+                assertFalse(firstAttachmentId.equals(secondAttachmentId));
 
                 assertFalse(profileState.isCurrent(OWNER, first));
                 UUID firstEvent = UUID.randomUUID();
-                events.apply(OWNER, first, false, firstEvent, 0, 10);
+                events.apply(OWNER, first, false, firstEvent, 0, 10, null);
                 assertTrue(profileState.isCurrent(OWNER, first));
 
-                events.apply(OWNER, second, false, UUID.randomUUID(), 0, 11);
-                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 9);
-                events.apply(OWNER, first, false, firstEvent, 0, 12);
+                events.apply(OWNER, second, false, UUID.randomUUID(), 0, 11, null);
+                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 9, null);
+                events.apply(OWNER, first, false, firstEvent, 0, 12, null);
                 assertFalse(profileState.isCurrent(OWNER, first));
                 assertTrue(profileState.isCurrent(OWNER, second));
 
-                events.apply(OWNER, null, true, UUID.randomUUID(), 0, 13);
-                events.apply(OWNER, second, false, UUID.randomUUID(), 0, 14);
+                events.apply(OWNER, null, true, UUID.randomUUID(), 0, 13, null);
+                events.apply(OWNER, second, false, UUID.randomUUID(), 0, 14, null);
                 assertFalse(profileState.isCurrent(OWNER, second));
             }
         });
@@ -485,7 +504,7 @@ class MediaV1MySqlIntegrationTest {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
             run(db, "05-direct-upload-usage.sql");
-            run(db, "06-member-profile-photo.sql");
+            migratePhotoCleanup(db);
             try (var storage = new MemoryStorage();
                 var app = openApplication(db.getCatalog(), storage, PROFILE_WRITE)) {
                 var uploads = app.getBean(DirectUploadUseCase.class);
@@ -497,11 +516,11 @@ class MediaV1MySqlIntegrationTest {
                 UUID second = uploadProfile(uploads, storage, "reselected-profile-second");
                 photos.attach(OWNER, first);
                 photos.attach(OWNER, second);
-                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 10);
+                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 10, null);
                 assertTrue(files.getPublishedMedia(first, null).isPublicFile());
 
                 photos.attach(OWNER, first);
-                events.apply(OWNER, second, false, UUID.randomUUID(), 0, 11);
+                events.apply(OWNER, second, false, UUID.randomUUID(), 0, 11, null);
                 assertEquals(first, attachments.getAttachment(OWNER, first).getMediaId());
                 assertEquals(
                     ErrorCode.NOT_FOUND,
@@ -509,23 +528,23 @@ class MediaV1MySqlIntegrationTest {
                 );
                 assertTrue(files.getPublishedMedia(second, null).isPublicFile());
 
-                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 12);
+                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 12, null);
                 assertTrue(files.getPublishedMedia(first, null).isPublicFile());
                 assertEquals(
                     ErrorCode.NOT_FOUND,
                     assertThrows(BusinessException.class, () -> files.getPublishedMedia(second, null)).getErrorCode()
                 );
 
-                events.apply(OWNER, null, false, UUID.randomUUID(), 0, 13);
+                events.apply(OWNER, null, false, UUID.randomUUID(), 0, 13, null);
                 assertEquals(first, attachments.getAttachment(OWNER, first).getMediaId());
                 assertEquals(
                     ErrorCode.NOT_FOUND,
                     assertThrows(BusinessException.class, () -> files.getPublishedMedia(first, null)).getErrorCode()
                 );
-                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 14);
+                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 14, null);
                 assertTrue(files.getPublishedMedia(first, null).isPublicFile());
 
-                events.apply(OWNER, null, true, UUID.randomUUID(), 0, 15);
+                events.apply(OWNER, null, true, UUID.randomUUID(), 0, 15, null);
                 assertEquals(
                     ErrorCode.NOT_FOUND,
                     assertThrows(BusinessException.class, () -> files.getPublishedMedia(first, null)).getErrorCode()
@@ -542,7 +561,7 @@ class MediaV1MySqlIntegrationTest {
             run(db, "02-apply.sql");
             run(db, "04-direct-upload-single-write.sql");
             run(db, "05-direct-upload-usage.sql");
-            run(db, "06-member-profile-photo.sql");
+            migratePhotoCleanup(db);
             String bootstrap = required("MEDIA_TEST_KAFKA_BOOTSTRAP");
             try (var storage = new MemoryStorage();
                 var app = openApplication(
@@ -558,19 +577,29 @@ class MediaV1MySqlIntegrationTest {
                     new StringSerializer()
                 )) {
                 var uploads = app.getBean(DirectUploadUseCase.class);
-                var media = app.getBean(MediaAccessStorePort.class);
+                var profilePhotos = app.getBean(ManageProfilePhotoUseCase.class);
                 var profileState = app.getBean(MemberProfilePhotoStorePort.class);
                 assertEquals("true", app.getEnvironment().getProperty("media.member-profile.consumer-enabled"));
-                assertNotNull(app.getBean(MemberProfilePhotoListener.class));
                 var listener = app
                     .getBean(KafkaListenerEndpointRegistry.class)
                     .getListenerContainer("media-member-profile-v1");
                 assertNotNull(listener, "Kafka 회원 사진 리스너가 등록되지 않았습니다");
                 assertTrue(listener.isRunning(), "Kafka 회원 사진 리스너가 시작되지 않았습니다");
+                awaitPhoto(
+                    () -> listener.getAssignedPartitions() != null && !listener.getAssignedPartitions().isEmpty()
+                );
+                var releases = app
+                    .getBean(KafkaListenerEndpointRegistry.class)
+                    .getListenerContainer("media-member-photo-v1");
+                assertNotNull(releases, "Kafka 회원 사진 해제 리스너가 등록되지 않았습니다");
+                assertTrue(releases.isRunning(), "Kafka 회원 사진 해제 리스너가 시작되지 않았습니다");
+                awaitPhoto(
+                    () -> releases.getAssignedPartitions() != null && !releases.getAssignedPartitions().isEmpty()
+                );
                 UUID first = uploadProfile(uploads, storage, "broker-first");
                 UUID second = uploadProfile(uploads, storage, "broker-second");
-                media.attachProfile(first, OWNER);
-                media.attachProfile(second, OWNER);
+                UUID attachment = profilePhotos.attach(OWNER, first).getAttachmentId();
+                profilePhotos.attach(OWNER, second);
                 assertFalse(profileState.isCurrent(OWNER, first));
 
                 sendProfileEvent(producer, "created", first);
@@ -578,6 +607,22 @@ class MediaV1MySqlIntegrationTest {
                 sendProfileEvent(producer, "updated", second);
                 awaitPhoto(() -> profileState.isCurrent(OWNER, second));
                 assertFalse(profileState.isCurrent(OWNER, first));
+                var cleanup = app.getBean(PhotoCleanupTransactions.class);
+                Instant releasedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+                String release = """
+                    {"eventType":"member.photo.released","aggregateUuid":"%s","eventId":"%s",
+                     "payload":{"attachmentId":"%s","releasedAt":"%s"}}
+                    """.formatted(OWNER, UUID.randomUUID(), attachment, releasedAt);
+                producer
+                    .send(new ProducerRecord<>("member.photo.v1", OWNER.toString(), release))
+                    .get(10, TimeUnit.SECONDS);
+                Instant due = releasedAt.plus(Duration.ofDays(1));
+                awaitPhoto(() -> cleanup.findDue(due).size() == 1);
+                assertEquals(
+                    single(db, "SELECT id FROM media WHERE uuid='" + first + "'", Long.class),
+                    cleanup.findDue(due).get(0).getMediaId()
+                );
+                assertTrue(cleanup.findDue(due.minus(1, ChronoUnit.MICROS)).isEmpty());
                 sendProfileEvent(producer, "withdrawn", null);
                 awaitPhoto(() -> !profileState.isCurrent(OWNER, second));
             }
@@ -960,10 +1005,12 @@ class MediaV1MySqlIntegrationTest {
     void keepsMultipartAndLegacyAccessAfterPostOrderMigration() throws Exception {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
-            run(db, "07-post-attachment-order.sql");
+            migratePhotoCleanup(db);
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var uploads = app.getBean(UploadMediaUseCase.class);
-                var media = app.getBean(MediaAccessStorePort.class);
+                var postPhotos = app.getBean(AttachPostMediaUseCase.class);
+                var abandonPhotos = app.getBean(AbandonMediaUseCase.class);
+                var media = app.getBean(MediaAccess.class);
                 var result = uploads.uploadMedia(multipart(PNG, "multipart-idempotent"));
                 assertEquals(
                     result.getMediaId(),
@@ -980,22 +1027,82 @@ class MediaV1MySqlIntegrationTest {
                 );
 
                 assertEquals(OLD_POST, media.find(OLD_MEDIA).orElseThrow().getTargetId());
-                media.attachPost(OLD_MEDIA, OWNER, OLD_POST);
+                postPhotos.attachPostMedia(OLD_POST, OLD_MEDIA, OWNER);
                 assertEquals(
                     ErrorCode.MEDIA_IN_USE,
-                    assertThrows(BusinessException.class, () -> media.attachPost(OLD_MEDIA, OWNER, UUID.randomUUID()))
+                    assertThrows(
+                        BusinessException.class,
+                        () -> postPhotos.attachPostMedia(UUID.randomUUID(), OLD_MEDIA, OWNER)
+                    ).getErrorCode()
+                );
+                assertEquals(
+                    ErrorCode.MEDIA_IN_USE,
+                    assertThrows(BusinessException.class, () -> abandonPhotos.abandonMedia(OLD_MEDIA, OWNER))
                         .getErrorCode()
                 );
-                assertEquals(
-                    ErrorCode.MEDIA_IN_USE,
-                    assertThrows(BusinessException.class, () -> media.abandon(OLD_MEDIA, OWNER)).getErrorCode()
-                );
-                media.abandon(result.getMediaId(), OWNER);
+                abandonPhotos.abandonMedia(result.getMediaId(), OWNER);
                 assertTrue(media.find(result.getMediaId()).isEmpty());
                 assertEquals(1L, count(db, "SELECT COUNT(*) FROM media WHERE idempotency_key='multipart-idempotent'"));
+                String evidence = "SELECT source, released_attachment_uuid, released_at FROM media_photo_cleanup";
+                List<List<String>> firstEvidence = rows(db, evidence);
+                assertEquals(1, firstEvidence.size());
+                assertEquals("EXPLICIT_ABANDON", firstEvidence.get(0).get(0));
+                assertNull(firstEvidence.get(0).get(1));
+                assertNotNull(firstEvidence.get(0).get(2));
+                abandonPhotos.abandonMedia(result.getMediaId(), OWNER);
+                assertEquals(firstEvidence, rows(db, evidence));
+
+                UUID oldAbandonment = uploads.uploadMedia(multipart(PNG, "legacy-abandonment")).getMediaId();
+                execute(db, "UPDATE media SET abandoned_at='2026-01-02' WHERE uuid='" + oldAbandonment + "'");
+                abandonPhotos.abandonMedia(oldAbandonment, OWNER);
+                assertEquals(firstEvidence, rows(db, evidence));
                 assertEquals(
-                    List.of("direct_upload_session", "media", "media_attachment", "outbox", "post_attachment_lock"),
+                    List
+                        .of(
+                            "direct_upload_session",
+                            "media",
+                            "media_attachment",
+                            "media_photo_cleanup",
+                            "member_profile_photo",
+                            "outbox",
+                            "post_attachment_lock",
+                            "post_attachment_operation"
+                        ),
                     tables(db)
+                );
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("정리 근거 저장이 실패하면 사진 포기도 취소되고 같은 요청으로 다시 포기할 수 있다")
+    void rollsBackAbandonmentWhenCleanupEvidenceFails() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            migratePhotoCleanup(db);
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
+                var abandon = app.getBean(AbandonMediaUseCase.class);
+                var uploads = app.getBean(UploadMediaUseCase.class);
+                var files = app.getBean(GetPublishedMediaUseCase.class);
+                UUID photo = uploads.uploadMedia(multipart(PNG, "rollback-photo-abandon")).getMediaId();
+                String abandoned = "SELECT COUNT(*) FROM media WHERE abandoned_at IS NOT NULL AND uuid='" + photo + "'";
+                execute(db, """
+                    CREATE TRIGGER reject_photo_cleanup BEFORE INSERT ON media_photo_cleanup
+                    FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'isolated photo cleanup failure'
+                    """);
+
+                assertThrows(DataAccessException.class, () -> abandon.abandonMedia(photo, OWNER));
+                assertEquals(0L, count(db, abandoned));
+                assertEquals(0L, count(db, "SELECT COUNT(*) FROM media_photo_cleanup"));
+                assertEquals(photo, files.getPublishedMedia(photo, OWNER).getDetail().getMediaId());
+
+                execute(db, "DROP TRIGGER reject_photo_cleanup");
+                abandon.abandonMedia(photo, OWNER);
+                assertEquals(1L, count(db, abandoned));
+                assertEquals(1L, count(db, "SELECT COUNT(*) FROM media_photo_cleanup"));
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> files.getPublishedMedia(photo, OWNER)).getErrorCode()
                 );
             }
         });
@@ -1006,18 +1113,20 @@ class MediaV1MySqlIntegrationTest {
     void keepsConcurrentAttachmentAndAbandonConsistent() throws Exception {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
-            run(db, "07-post-attachment-order.sql");
+            migratePhotoCleanup(db);
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var uploads = app.getBean(UploadMediaUseCase.class);
-                var media = app.getBean(MediaAccessStorePort.class);
+                var postPhotos = app.getBean(AttachPostMediaUseCase.class);
+                var abandonPhotos = app.getBean(AbandonMediaUseCase.class);
+                var media = app.getBean(MediaAccess.class);
                 var pool = Executors.newFixedThreadPool(2);
                 try {
                     for (boolean samePost : List.of(true, false)) {
                         UUID id = uploads.uploadMedia(multipart(PNG, "parallel-attach-" + samePost)).getMediaId();
                         UUID otherPost = samePost ? OLD_POST : UUID.randomUUID();
                         var start = new CyclicBarrier(2);
-                        Runnable attachFirst = () -> media.attachPost(id, OWNER, OLD_POST);
-                        Runnable attachSecond = () -> media.attachPost(id, OWNER, otherPost);
+                        Runnable attachFirst = () -> postPhotos.attachPostMedia(OLD_POST, id, OWNER);
+                        Runnable attachSecond = () -> postPhotos.attachPostMedia(otherPost, id, OWNER);
                         var first = pool.submit(() -> mutateAfterBarrier(start, attachFirst));
                         var second = pool.submit(() -> mutateAfterBarrier(start, attachSecond));
                         var firstFailure = first.get(10, TimeUnit.SECONDS);
@@ -1034,9 +1143,10 @@ class MediaV1MySqlIntegrationTest {
 
                     UUID id = uploads.uploadMedia(multipart(PNG, "parallel-abandon")).getMediaId();
                     var start = new CyclicBarrier(2);
-                    Runnable attachPost = () -> media.attachPost(id, OWNER, OLD_POST);
+                    Runnable attachPost = () -> postPhotos.attachPostMedia(OLD_POST, id, OWNER);
                     var attach = pool.submit(() -> mutateAfterBarrier(start, attachPost));
-                    var abandon = pool.submit(() -> mutateAfterBarrier(start, () -> media.abandon(id, OWNER)));
+                    var abandon = pool
+                        .submit(() -> mutateAfterBarrier(start, () -> abandonPhotos.abandonMedia(id, OWNER)));
                     var attachFailure = attach.get(10, TimeUnit.SECONDS);
                     var abandonFailure = abandon.get(10, TimeUnit.SECONDS);
                     if (attachFailure == null) {
@@ -1059,9 +1169,10 @@ class MediaV1MySqlIntegrationTest {
     void replacesOrderedPostAttachmentsAndRetriesWithoutChangingRows() throws Exception {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
-            run(db, "07-post-attachment-order.sql");
+            migratePhotoCleanup(db);
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
-                var media = app.getBean(MediaAccessStorePort.class);
+                var postPhotos = app.getBean(AttachPostMediaUseCase.class);
+                var media = app.getBean(MediaAccess.class);
                 var uploads = app.getBean(UploadMediaUseCase.class);
                 var query = app.getBean(FindPostAttachmentsPort.class);
                 var sync = app.getBean(SyncPostAttachmentsUseCase.class);
@@ -1069,9 +1180,15 @@ class MediaV1MySqlIntegrationTest {
                 UUID second = uploads.uploadMedia(multipart(PNG, "ordered-second")).getMediaId();
                 UUID third = uploads.uploadMedia(multipart(PNG, "ordered-third")).getMediaId();
                 UUID fourth = uploads.uploadMedia(multipart(PNG, "ordered-fourth")).getMediaId();
-                media.attachPost(second, OWNER, OLD_POST);
-                media.attachPost(third, OWNER, OLD_POST);
+                postPhotos.attachPostMedia(OLD_POST, second, OWNER);
+                postPhotos.attachPostMedia(OLD_POST, third, OWNER);
                 assertEquals(List.of(OLD_MEDIA, second, third), orderedMedia(query, OLD_POST));
+                String removedAttachmentId = single(
+                    db,
+                    "SELECT a.uuid FROM media_attachment a JOIN media m ON m.id=a.media_id WHERE m.uuid='" + second
+                        + "'",
+                    String.class
+                );
 
                 List<UUID> finalOrder = List.of(third, OLD_MEDIA, fourth);
                 var replacement = new SyncPostAttachmentsRequestDto(OLD_POST, OWNER, finalOrder);
@@ -1082,11 +1199,18 @@ class MediaV1MySqlIntegrationTest {
                     single(db, "SELECT CAST(id AS CHAR) FROM media_attachment WHERE media_id=41", String.class)
                 );
                 assertTrue(media.find(second).isEmpty());
+                String evidence = "SELECT source, released_attachment_uuid, released_at FROM media_photo_cleanup";
+                List<List<String>> firstEvidence = rows(db, evidence);
+                assertEquals(1, firstEvidence.size());
+                assertEquals("POST_RELEASE", firstEvidence.get(0).get(0));
+                assertEquals(removedAttachmentId, firstEvidence.get(0).get(1));
+                assertNotNull(firstEvidence.get(0).get(2));
 
                 String attachments = "SELECT id, media_id, sort_order FROM media_attachment ORDER BY id";
                 var beforeRetry = rows(db, attachments);
                 sync.sync(replacement);
                 assertEquals(beforeRetry, rows(db, attachments));
+                assertEquals(firstEvidence, rows(db, evidence));
 
                 var unauthorized = new SyncPostAttachmentsRequestDto(OLD_POST, UUID.randomUUID(), List.of());
                 assertEquals(
@@ -1104,6 +1228,9 @@ class MediaV1MySqlIntegrationTest {
                     count(db, "SELECT COUNT(*) FROM media_attachment WHERE target_uuid='" + OLD_POST + "'")
                 );
                 assertTrue(media.find(OLD_MEDIA).isEmpty());
+                Instant future = Instant.parse("2100-01-01T00:00:00Z");
+                var cleanup = app.getBean(PhotoCleanupTransactions.class);
+                assertTrue(cleanup.findDue(future).isEmpty());
             }
         });
     }
@@ -1113,9 +1240,10 @@ class MediaV1MySqlIntegrationTest {
     void preservesEntirePostAttachmentListOnValidationAndWriteFailures() throws Exception {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
-            run(db, "07-post-attachment-order.sql");
+            migratePhotoCleanup(db);
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
-                var media = app.getBean(MediaAccessStorePort.class);
+                var postPhotos = app.getBean(AttachPostMediaUseCase.class);
+                var media = app.getBean(MediaAccess.class);
                 var uploads = app.getBean(UploadMediaUseCase.class);
                 var query = app.getBean(FindPostAttachmentsPort.class);
                 var sync = app.getBean(SyncPostAttachmentsUseCase.class);
@@ -1127,7 +1255,7 @@ class MediaV1MySqlIntegrationTest {
                     db,
                     "UPDATE media SET uploader_uuid='" + UUID.randomUUID() + "' WHERE uuid='" + wrongOwner + "'"
                 );
-                media.attachPost(second, OWNER, OLD_POST);
+                postPhotos.attachPostMedia(OLD_POST, second, OWNER);
 
                 List<UUID> initialOrder = List.of(OLD_MEDIA, second);
                 var duplicate = new SyncPostAttachmentsRequestDto(OLD_POST, OWNER, List.of(second, candidate, second));
@@ -1169,7 +1297,7 @@ class MediaV1MySqlIntegrationTest {
     void serializesConcurrentReplacementOfInitiallyEmptyPost() throws Exception {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
-            run(db, "07-post-attachment-order.sql");
+            migratePhotoCleanup(db);
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
                 var uploads = app.getBean(UploadMediaUseCase.class);
                 var query = app.getBean(FindPostAttachmentsPort.class);
@@ -1199,9 +1327,9 @@ class MediaV1MySqlIntegrationTest {
     void keepsOrderAcrossLegacyAndCurrentAppendAndMigrationRerun() throws Exception {
         withTeamSchema(db -> {
             run(db, "02-apply.sql");
-            run(db, "07-post-attachment-order.sql");
+            migratePhotoCleanup(db);
             try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
-                var media = app.getBean(MediaAccessStorePort.class);
+                var postPhotos = app.getBean(AttachPostMediaUseCase.class);
                 var uploads = app.getBean(UploadMediaUseCase.class);
                 var query = app.getBean(FindPostAttachmentsPort.class);
                 UUID olderAppend = uploads.uploadMedia(multipart(PNG, "append-from-old")).getMediaId();
@@ -1211,7 +1339,7 @@ class MediaV1MySqlIntegrationTest {
                     INSERT INTO media_attachment (uuid, media_id, target_type, target_uuid, created_at)
                     SELECT UUID(), id, 'POST', '%s', CURRENT_TIMESTAMP FROM media WHERE uuid='%s'
                     """.formatted(OLD_POST, olderAppend));
-                media.attachPost(newerAppend, OWNER, OLD_POST);
+                postPhotos.attachPostMedia(OLD_POST, newerAppend, OWNER);
 
                 List<UUID> expected = List.of(OLD_MEDIA, olderAppend, newerAppend);
                 assertEquals(expected, orderedMedia(query, OLD_POST));
@@ -1235,6 +1363,314 @@ class MediaV1MySqlIntegrationTest {
                 );
             }
         });
+    }
+
+    @Test
+    @DisplayName("게시글 원본 보관 확정 후 늦은 빈 목록과 사진 추가는 기존 연결을 건드리지 못한다")
+    void retainsPostPhotosAgainstLateChanges() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            migratePhotoCleanup(db);
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
+                var postPhotos = app.getBean(AttachPostMediaUseCase.class);
+                var uploads = app.getBean(UploadMediaUseCase.class);
+                var query = app.getBean(FindPostAttachmentsPort.class);
+                var sync = app.getBean(SyncPostAttachmentsUseCase.class);
+                var retain = app.getBean(RetainPostPhotosUseCase.class);
+                UUID newPhoto = uploads.uploadMedia(multipart(PNG, "after-post-retention")).getMediaId();
+
+                retain.retain(OLD_POST);
+                retain.retain(OLD_POST);
+                var empty = new SyncPostAttachmentsRequestDto(OLD_POST, OWNER, List.of());
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> sync.sync(empty)).getErrorCode()
+                );
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> postPhotos.attachPostMedia(OLD_POST, newPhoto, OWNER))
+                        .getErrorCode()
+                );
+                assertEquals(List.of(OLD_MEDIA), orderedMedia(query, OLD_POST));
+                assertEquals(0L, count(db, "SELECT COUNT(*) FROM media_photo_cleanup"));
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("사진 포기는 24시간 경계부터 요청할 수 있고 만료된 실행권은 삭제 상태를 바꾸지 못한다")
+    void claimsOnlyDuePhotosAndFencesStaleClaim() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            migratePhotoCleanup(db);
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
+                var abandonPhotos = app.getBean(AbandonMediaUseCase.class);
+                var uploads = app.getBean(UploadMediaUseCase.class);
+                var cleanup = app.getBean(PhotoCleanupTransactions.class);
+                UUID photo = uploads.uploadMedia(multipart(PNG, "photo-cleanup-boundary")).getMediaId();
+                abandonPhotos.abandonMedia(photo, OWNER);
+                long photoId = single(db, "SELECT id FROM media WHERE uuid='" + photo + "'", Long.class);
+                execute(db, """
+                    UPDATE media m JOIN media_photo_cleanup c ON c.media_id = m.id
+                    SET m.abandoned_at='2026-01-02 00:00:00.123456', c.released_at='2026-01-02 00:00:00.123456'
+                    WHERE m.id=
+                    """ + photoId);
+
+                Instant released = Instant.parse("2026-01-02T00:00:00.123456Z");
+                Instant exactlyDue = released.plus(Duration.ofHours(24));
+                Instant beforeDue = exactlyDue.minus(1, ChronoUnit.MICROS);
+                Instant firstExpiry = exactlyDue.plusSeconds(300);
+                UUID firstToken = UUID.randomUUID();
+                UUID secondToken = UUID.randomUUID();
+                assertTrue(cleanup.findDue(beforeDue).isEmpty());
+                assertFalse(cleanup.claim(photoId, beforeDue, beforeDue, firstToken));
+                var candidates = cleanup.findDue(exactlyDue);
+                assertEquals(1, candidates.size());
+                assertEquals(photoId, candidates.get(0).getMediaId());
+                assertEquals(
+                    single(db, "SELECT CONVERT(object_key USING utf8mb4) FROM media WHERE id=" + photoId, String.class),
+                    candidates.get(0).getObjectKey()
+                );
+                assertTrue(cleanup.claim(photoId, exactlyDue, exactlyDue, firstToken));
+                assertTrue(cleanup.findDue(exactlyDue).isEmpty());
+                assertFalse(cleanup.claim(photoId, exactlyDue, exactlyDue, secondToken));
+                assertTrue(cleanup.claim(photoId, firstExpiry, firstExpiry, secondToken));
+
+                String deletedAt = "SELECT CAST(deleted_at AS CHAR) FROM media WHERE id=" + photoId;
+                cleanup.markDeleted(photoId, firstToken, firstExpiry);
+                assertNull(single(db, deletedAt, String.class));
+                cleanup.markDeleted(photoId, secondToken, firstExpiry);
+                assertEquals("2026-01-03 00:05:00.123456", single(db, deletedAt, String.class));
+                assertTrue(cleanup.findDue(firstExpiry.plusSeconds(300)).isEmpty());
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("게시글 작업 키를 동시에 재전송해도 한 번만 적용하고 보관 이후 최초 성공을 재현한다")
+    void replaysPostOperationsWithoutReapplyingThemAfterRetention() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            migratePhotoCleanup(db);
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
+                var ops = app.getBean(PostAttachmentOperationUseCase.class);
+                var uploads = app.getBean(UploadMediaUseCase.class);
+                var query = app.getBean(FindPostAttachmentsPort.class);
+                UUID photo = uploads.uploadMedia(multipart(PNG, "keyed-link")).getMediaId();
+                var barrier = new CyclicBarrier(2);
+                var pool = Executors.newFixedThreadPool(2);
+                Runnable link = () -> ops.link("first", OLD_POST, photo, OWNER);
+                try {
+                    var one = pool.submit(() -> mutateAfterBarrier(barrier, link));
+                    var two = pool.submit(() -> mutateAfterBarrier(barrier, link));
+                    assertNull(one.get(10, TimeUnit.SECONDS));
+                    assertNull(two.get(10, TimeUnit.SECONDS));
+                } finally {
+                    pool.shutdownNow();
+                }
+                assertEquals(List.of(OLD_MEDIA, photo), orderedMedia(query, OLD_POST));
+                assertEquals(1, count(db, "SELECT COUNT(*) FROM post_attachment_operation"));
+                expectPostError(ErrorCode.IDEMPOTENCY_CONFLICT, () -> ops.retain("first", OLD_POST));
+                expectPostError(
+                    ErrorCode.IDEMPOTENCY_CONFLICT,
+                    () -> ops.link("first", UUID.randomUUID(), photo, OWNER)
+                );
+                expectPostError(ErrorCode.IDEMPOTENCY_CONFLICT, () -> ops.link("first", OLD_POST, OLD_MEDIA, OWNER));
+                var replace = new SyncPostAttachmentsRequestDto(OLD_POST, OWNER, List.of(OLD_MEDIA));
+                ops.replace("second", replace);
+                String evidence = "SELECT source, released_attachment_uuid, released_at FROM media_photo_cleanup";
+                var initial = rows(db, evidence);
+                assertEquals("POST_RELEASE_KEYED", initial.get(0).get(0));
+                ops.retain("third", OLD_POST);
+                ops.retain("third", OLD_POST);
+                link.run();
+                ops.replace("second", replace);
+                assertEquals(initial, rows(db, evidence));
+                assertEquals(List.of(OLD_MEDIA), orderedMedia(query, OLD_POST));
+                var empty = new SyncPostAttachmentsRequestDto(OLD_POST, OWNER, List.of());
+                expectPostError(ErrorCode.IDEMPOTENCY_CONFLICT, () -> ops.replace("second", empty));
+                expectPostError(ErrorCode.NOT_FOUND, () -> ops.replace("late", empty));
+                assertEquals(List.of(OLD_MEDIA), orderedMedia(query, OLD_POST));
+                var cleanup = app.getBean(PhotoCleanupTransactions.class);
+                long id = single(db, "SELECT id FROM media WHERE uuid='" + photo + "'", Long.class);
+                Instant due = Instant.now().plus(Duration.ofDays(2));
+                assertEquals(1, cleanup.findDue(due).size());
+                assertEquals(id, cleanup.findDue(due).get(0).getMediaId());
+                UUID token = UUID.randomUUID();
+                assertTrue(cleanup.claim(id, due, due, token));
+                cleanup.markDeleted(id, token, due);
+                assertEquals(1, count(db, "SELECT COUNT(*) FROM media WHERE deleted_at IS NOT NULL AND id=" + id));
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("여섯 번째 연결의 확정 실패를 빈 목록 변경 뒤에도 재현하며 동영상은 정리에서 제외한다")
+    void replaysRejectedSixthLinkAndProtectsReleasedVideo() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            migratePhotoCleanup(db);
+            try (var storage = new MemoryStorage(); var app = openApplication(db.getCatalog(), storage)) {
+                var ops = app.getBean(PostAttachmentOperationUseCase.class);
+                var uploads = app.getBean(UploadMediaUseCase.class);
+                var query = app.getBean(FindPostAttachmentsPort.class);
+                for (int i = 1; i < 5; i++) {
+                    UUID photo = uploads.uploadMedia(multipart(PNG, "photo-" + i)).getMediaId();
+                    ops.link("link-" + i, OLD_POST, photo, OWNER);
+                }
+                UUID sixth = uploads.uploadMedia(multipart(PNG, "photo-6")).getMediaId();
+                List<UUID> five = orderedMedia(query, OLD_POST);
+                var tooMany = new ArrayList<>(five);
+                tooMany.add(sixth);
+                expectPostError(
+                    ErrorCode.INVALID_UPLOAD_INPUT,
+                    () -> ops.replace("oversize", new SyncPostAttachmentsRequestDto(OLD_POST, OWNER, tooMany))
+                );
+                expectPostError(
+                    ErrorCode.IDEMPOTENCY_CONFLICT,
+                    () -> ops.replace("oversize", new SyncPostAttachmentsRequestDto(OLD_POST, OWNER, five))
+                );
+                Runnable retry = () -> ops.link("sixth", OLD_POST, sixth, OWNER);
+                expectPostError(ErrorCode.INVALID_UPLOAD_INPUT, retry);
+                assertEquals(5, orderedMedia(query, OLD_POST).size());
+                execute(db, "UPDATE media SET content_type='video/mp4' WHERE uuid='" + OLD_MEDIA + "'");
+                ops.replace("clear", new SyncPostAttachmentsRequestDto(OLD_POST, OWNER, List.of()));
+                expectPostError(ErrorCode.INVALID_UPLOAD_INPUT, retry);
+                assertTrue(orderedMedia(query, OLD_POST).isEmpty());
+                ops.link("new", OLD_POST, sixth, OWNER);
+                assertEquals(List.of(sixth), orderedMedia(query, OLD_POST));
+                var cleanup = app.getBean(PhotoCleanupTransactions.class);
+                Instant future = Instant.now().plus(Duration.ofDays(2));
+                long video = single(db, "SELECT id FROM media WHERE uuid='" + OLD_MEDIA + "'", Long.class);
+                assertEquals(4, cleanup.findDue(future).size());
+                assertFalse(cleanup.claim(video, future, future, UUID.randomUUID()));
+            }
+        });
+    }
+
+    private static void expectPostError(ErrorCode code, Runnable action) {
+        assertEquals(code, assertThrows(BusinessException.class, action::run).getErrorCode());
+    }
+
+    @Test
+    @DisplayName("회원 해제는 소유자와 연결 ID를 검증하고 현재 사진과 재선택 사진을 보호한다")
+    void protectsCurrentAndReselectedMemberPhotosOnLateAndRepeatedRelease() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
+            migratePhotoCleanup(db);
+            try (var storage = new MemoryStorage();
+                var app = openApplication(db.getCatalog(), storage, PROFILE_WRITE)) {
+                var uploads = app.getBean(DirectUploadUseCase.class);
+                var photos = app.getBean(ManageProfilePhotoUseCase.class);
+                var events = app.getBean(ApplyMemberProfilePhotoUseCase.class);
+                var releases = app.getBean(ReleaseMemberPhotoUseCase.class);
+                var cleanup = app.getBean(PhotoCleanupTransactions.class);
+                UUID first = uploadProfile(uploads, storage, "member-release-a");
+                UUID second = uploadProfile(uploads, storage, "member-release-b");
+                UUID attachment = photos.attach(OWNER, first).getAttachmentId();
+                UUID next = photos.attach(OWNER, second).getAttachmentId();
+                Instant at = Instant.now().truncatedTo(ChronoUnit.MICROS);
+                Instant due = at.plus(Duration.ofDays(1));
+                long id = single(db, "SELECT id FROM media WHERE uuid='" + first + "'", Long.class);
+                long secondId = single(db, "SELECT id FROM media WHERE uuid='" + second + "'", Long.class);
+                releases.release(UUID.randomUUID(), attachment, at);
+                releases.release(OWNER, UUID.randomUUID(), at);
+                assertEquals(0, count(db, "SELECT COUNT(*) FROM media_photo_cleanup"));
+                releases.release(OWNER, attachment, at);
+                releases.release(OWNER, attachment, at.plusSeconds(60));
+                assertEquals(1, count(db, "SELECT COUNT(*) FROM media_photo_cleanup"));
+                assertTrue(cleanup.findDue(due).isEmpty());
+                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 1, null);
+                assertFalse(cleanup.claim(id, due, due, UUID.randomUUID()));
+                events.apply(OWNER, second, false, UUID.randomUUID(), 0, 2, null);
+                assertTrue(cleanup.findDue(due.minus(1, ChronoUnit.MICROS)).isEmpty());
+                assertEquals(id, cleanup.findDue(due).get(0).getMediaId());
+                assertEquals(attachment, photos.attach(OWNER, first).getAttachmentId());
+                assertFalse(cleanup.claim(id, due, due, UUID.randomUUID()));
+                events.apply(OWNER, first, false, UUID.randomUUID(), 0, 3, null);
+                releases.release(OWNER, attachment, at);
+                assertTrue(cleanup.findDue(due).isEmpty());
+                releases.release(OWNER, next, at);
+                UUID token = UUID.randomUUID();
+                assertTrue(cleanup.claim(secondId, due, due, token));
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> photos.attach(OWNER, second)).getErrorCode()
+                );
+                cleanup.markDeleted(secondId, token, due);
+                events.apply(OWNER, null, true, UUID.randomUUID(), 0, 4, null);
+                assertFalse(cleanup.claim(id, due, due, UUID.randomUUID()));
+                assertEquals(
+                    1,
+                    count(db, "SELECT COUNT(*) FROM media WHERE deleted_at IS NOT NULL AND id=" + secondId)
+                );
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("해제 수신 뒤 같은 사진의 연결을 다시 요청해도 새 회원 스냅샷이 확정될 때까지 접근을 차단한다")
+    void keepsReleasedPhotoPrivateUntilReselectionIsConfirmed() throws Exception {
+        withTeamSchema(db -> {
+            run(db, "02-apply.sql");
+            run(db, "04-direct-upload-single-write.sql");
+            run(db, "05-direct-upload-usage.sql");
+            migratePhotoCleanup(db);
+            try (var storage = new MemoryStorage();
+                var app = openApplication(db.getCatalog(), storage, PROFILE_WRITE)) {
+                var photos = app.getBean(ManageProfilePhotoUseCase.class);
+                var events = app.getBean(ApplyMemberProfilePhotoUseCase.class);
+                var releases = app.getBean(ReleaseMemberPhotoUseCase.class);
+                var files = app.getBean(GetPublishedMediaUseCase.class);
+                UUID photo = uploadProfile(app.getBean(DirectUploadUseCase.class), storage, "member-reselected");
+                UUID attachment = photos.attach(OWNER, photo).getAttachmentId();
+                UUID event = UUID.randomUUID();
+                events.apply(OWNER, photo, false, event, 0, 1, null);
+                assertTrue(files.getPublishedMedia(photo, null).isPublicFile());
+                Instant releasedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+                releases.release(OWNER, attachment, releasedAt);
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> files.getPublishedMedia(photo, null)).getErrorCode()
+                );
+                photos.attach(OWNER, photo);
+                events.apply(OWNER, photo, false, event, 0, 2, null);
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> files.getPublishedMedia(photo, null)).getErrorCode()
+                );
+                events.apply(OWNER, photo, false, UUID.randomUUID(), 0, 3, null);
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> files.getPublishedMedia(photo, null)).getErrorCode()
+                );
+                events.apply(OWNER, photo, false, UUID.randomUUID(), 0, 4, releasedAt.minusSeconds(1));
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> files.getPublishedMedia(photo, null)).getErrorCode()
+                );
+                events.apply(OWNER, photo, false, UUID.randomUUID(), 0, 5, releasedAt);
+                assertEquals(
+                    ErrorCode.NOT_FOUND,
+                    assertThrows(BusinessException.class, () -> files.getPublishedMedia(photo, null)).getErrorCode()
+                );
+                events.apply(OWNER, photo, false, UUID.randomUUID(), 0, 6, releasedAt.plusSeconds(1));
+                releases.release(OWNER, attachment, releasedAt);
+                assertTrue(files.getPublishedMedia(photo, null).isPublicFile());
+            }
+        });
+    }
+
+    private static void migratePhotoCleanup(Connection db) throws IOException, SQLException {
+        run(db, "06-member-profile-photo.sql");
+        run(db, "07-post-attachment-order.sql");
+        run(db, "09-post-photo-retention.sql");
+        run(db, "10-photo-cleanup.sql");
+        run(db, "11-post-attachment-operation.sql");
+        run(db, "12-member-photo-release.sql");
+        run(db, "12-member-photo-release.sql");
     }
 
     private static List<UUID> orderedMedia(FindPostAttachmentsPort query, UUID postId) {

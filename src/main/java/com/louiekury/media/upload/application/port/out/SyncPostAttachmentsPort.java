@@ -6,11 +6,15 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface SyncPostAttachmentsPort {
-    List<UUID> lockPostAttachments(UUID postId);
+    boolean lockAndCheckRetained(UUID postId);
+
+    List<UUID> currentPostAttachments(UUID postId);
 
     Optional<PostAttachmentState> lockMedia(UUID mediaId);
 
-    void retirePostAttachment(UUID postId, long mediaId);
+    void appendPostPhoto(UUID postId, long id);
+
+    void retirePostAttachment(UUID postId, long mediaId, boolean keyed);
 
     void addPostAttachment(UUID postId, long mediaId, long sortOrder);
 

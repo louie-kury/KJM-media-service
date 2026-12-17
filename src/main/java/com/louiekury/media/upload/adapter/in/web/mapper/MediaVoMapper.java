@@ -5,10 +5,12 @@ import com.louiekury.media.upload.adapter.in.web.vo.DirectUploadStartRequestVo;
 import com.louiekury.media.upload.adapter.in.web.vo.DirectUploadStartResponseVo;
 import com.louiekury.media.upload.adapter.in.web.vo.MediaDetailResponseVo;
 import com.louiekury.media.upload.adapter.in.web.vo.MediaRefResponseVo;
+import com.louiekury.media.upload.adapter.in.web.vo.ProfilePhotoAttachmentResponseVo;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.DirectUploadStartResultDto;
 import com.louiekury.media.upload.application.port.in.dto.GetPublishedMediaResultDto;
 import com.louiekury.media.upload.application.port.in.dto.PetProfilePhotoRequestDto;
+import com.louiekury.media.upload.application.port.in.dto.ProfilePhotoAttachmentResultDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import java.io.InputStream;
@@ -70,6 +72,16 @@ public final class MediaVoMapper {
             detail.getContentType(),
             detail.getFileSizeBytes(),
             location + "/file"
+        );
+    }
+
+    public static ProfilePhotoAttachmentResponseVo toProfilePhotoAttachmentResponseVo(
+        ProfilePhotoAttachmentResultDto result,
+        URI location
+    ) {
+        return new ProfilePhotoAttachmentResponseVo(
+            toMediaRefResponseVo(result.getDetail(), location),
+            result.getAttachmentId()
         );
     }
 

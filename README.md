@@ -118,9 +118,15 @@ Pet과 Media의 직접 호출은 양쪽에 별도 주입한 `PET_MEDIA_JWT_SECRE
 
 운영 반영 전 대상 미디어 DB에서 SQL 04를 검증한 뒤 `deploy/sql/media-v1/05-direct-upload-usage.sql`과 `06-member-profile-photo.sql`을 순서대로 적용합니다. 기존 세션은 게시글 사용처로 유지됩니다. `06-member-profile-photo.sql`은 현재 회원 사진 상태와 중복 판정용 이벤트 수신 기록을 같은 테이블에 저장합니다. 모든 인스턴스가 새 스키마와 프로필 업로드 세션을 처리할 수 있을 때 `media.direct-upload.member-profile-enabled=true`로 신규 프로필 발급을 시작합니다. 게시글 단일 저장 설정은 #63의 전환 절차를 따릅니다. 프로필 세션 발급 뒤 이전 서버 버전으로 돌아가야 한다면 먼저 신규 발급을 끄고 기존 프로필 세션을 모두 소진해야 합니다.
 
-미디어는 `media.member-profile.consumer-enabled=true`인 환경에서 `member.profile.v1`을 구독합니다. 운영 워크플로에서는 `MEDIA_DIRECT_UPLOAD_MEMBER_PROFILE_ENABLED`, `MEDIA_MEMBER_PROFILE_CONSUMER_ENABLED`와 `SPRING_KAFKA_BOOTSTRAP_SERVERS`를 컨테이너에 전달합니다. 두 플래그의 기본값은 `false`입니다. 회원 서비스와 같은 브로커 주소를 설정한 뒤 소비를 활성화합니다. 초기 백필 없이 시작하며 삭제되지 않은 Kafka 이벤트는 컨슈머 그룹의 기존 오프셋 또는 최초 `earliest` 위치부터 처리합니다. 사진 상태가 없을 때는 파일을 제공하지 않습니다. 사진 교체·제거·탈퇴는 이벤트 반영 뒤 기존 파일 URL을 차단합니다. 프로필 사진 연결은 유지하므로 교체 이벤트가 처리되기 전에 이전 사진을 다시 선택해도 최종 사진을 제공할 수 있습니다. 이전 관계의 장기 회수는 후속 정리 정책에서 다룹니다. 같은 키가 동일 파티션에 유지되어야 하므로 파티션 수 변경과 토픽을 재생성하는 운영은 소비 상태 전환 계획과 함께 진행합니다.
+`media.member-profile.consumer-enabled=true`이면 기존 Kafka 설정으로 두 토픽을 구독합니다. 운영에서는 `MEDIA_MEMBER_PROFILE_CONSUMER_ENABLED`와 `SPRING_KAFKA_BOOTSTRAP_SERVERS`를 확인합니다. 소비와 신규 발급(`MEDIA_DIRECT_UPLOAD_MEMBER_PROFILE_ENABLED`)은 각각 기본 비활성입니다. 각 그룹은 저장된 오프셋이 없으면 보존된 첫 이벤트부터 읽습니다. 회원별 파티션이 유지되도록 파티션 변경·토픽 재생성 전에는 소비 상태 전환 계획을 세웁니다.
 
-회원 서비스는 Eureka의 `media-service`에 직접 `PUT /api/internal/member-profiles/{accountId}/photos/{mediaId}`를 호출합니다. 같은 경로의 GET은 PUT 응답을 받지 못했을 때 연결 결과를 확인하는 데 사용합니다. 두 요청 모두 회원 서비스가 `MEMBER_MEDIA_JWT_SECRET`의 UTF-8 바이트로 HMAC 서명한 JWT를 `X-Internal-Token`에 보냅니다. 미디어는 `iss=member-service`, `sub=member-service`, `aud=["media-service"]`, `scope=profile-photos:manage`와 필수 `iat`, `exp`, UUID 형식의 `jti`를 검증하고 최대 60초의 수명만 허용합니다. dev·prod 모두 64바이트 전용 공유 키로 HS512를 사용합니다. 환경변수 값은 UTF-8 바이트 그대로 사용합니다. 기존 Gateway·게시판 인증 키는 별도입니다. PUT과 GET 성공 시 모두 200과 응답의 `data`에 `MediaRef`를 반환합니다. 부적합·미연결 참조는 404, 다른 대상에 연결된 경우에는 409를 반환합니다. 회원 PATCH 응답 유실 시에는 프론트가 기존 본인 프로필 GET을 호출합니다. 연결 후 회원 저장에 실패한 후보는 수동 재시도를 위해 유지됩니다. 후보의 장기 회수는 후속 정리 작업에서 다룹니다.
+- `member.profile.v1`의 현재 사진 스냅샷으로 접근을 판정합니다. 상태가 없거나 `member.profile.withdrawn`이 반영된 회원의 사진은 제공하지 않습니다. 탈퇴 시 현재 원본을 보관합니다.
+- `member.photo.v1`의 `member.photo.released`는 회원 ID인 메시지 키와 `aggregateUuid`가 일치해야 합니다. `eventId`의 UUID 형식을 확인하고 `payload.attachmentId`가 해당 회원의 프로필 연결이면 `payload.releasedAt`을 기록합니다. 재전송해도 최초 기록 시각을 유지합니다.
+- Kafka 반영 전에는 이전 사진에 접근할 수 있습니다. 해제 이벤트로 접근이 차단된 뒤 같은 연결에 PUT을 다시 보내도 차단은 유지됩니다. 해당 사진을 현재 사진으로 지정한 프로필 스냅샷의 오프셋이 재연결 시 기록한 차단 기준보다 높고, 스냅샷의 `occurredAt`이 해제 시각 `releasedAt`보다 늦어야 접근이 복구됩니다. 발생 시각이 없거나 해제 시각과 같아도 차단을 유지합니다. 같은 연결에 PUT이 반복되면 재시도와 재연결을 구분할 수 없어 자동 삭제를 보류합니다.
+
+회원 서비스에서 `member.photo.v1` 토픽을 미리 준비한 뒤 Media 소비를 활성화합니다. Media의 해제 리스너는 토픽 자동 생성을 비활성화합니다(`allow.auto.create.topics=false`).
+
+회원 서비스는 Eureka의 `media-service`에 직접 `PUT /api/internal/member-profiles/{accountId}/photos/{mediaId}`를 호출합니다. 같은 경로의 GET은 PUT 응답을 받지 못했을 때 연결 결과를 확인하는 데 사용합니다. 두 요청 모두 회원 서비스가 `MEMBER_MEDIA_JWT_SECRET`의 UTF-8 바이트로 HMAC 서명한 JWT를 `X-Internal-Token`에 보냅니다. 미디어는 `iss=member-service`, `sub=member-service`, `aud=["media-service"]`, `scope=profile-photos:manage`와 필수 `iat`, `exp`, UUID 형식의 `jti`를 검증하고 최대 60초의 수명만 허용합니다. dev·prod 모두 64바이트 전용 공유 키로 HS512를 사용합니다. 환경변수 값은 UTF-8 바이트 그대로 사용합니다. 기존 Gateway·게시판 인증 키는 별도입니다. PUT과 GET 성공 시 모두 200과 응답의 `data`에 기존 `MediaRef` 필드와 `attachmentId`를 반환합니다. 기존 회원 사진에 연결 ID가 없으면 GET으로 조회합니다. 부적합·미연결 참조는 404, 다른 대상에 연결된 경우에는 409를 반환합니다. 회원 PATCH 응답 유실 시에는 프론트가 기존 본인 프로필 GET을 호출합니다. 연결 후 회원 저장에 실패한 후보는 수동 재시도를 위해 유지됩니다. 후보의 장기 회수는 후속 정리 작업에서 다룹니다.
 
 ## 게시글 첨부 연결 내부 API
 
@@ -132,6 +138,7 @@ Gateway가 미디어에 전달하는 요청 예시입니다.
 POST /api/internal/posts/11111111-1111-4111-8111-111111111111/attachments HTTP/1.1
 Content-Type: application/json
 X-Internal-Token: <Gateway 발급 게시판 서비스 JWT>
+Idempotency-Key: 44444444-4444-4444-8444-444444444444
 
 {"mediaId":"22222222-2222-4222-8222-222222222222","uploaderId":"33333333-3333-4333-8333-333333333333"}
 ```
@@ -141,24 +148,26 @@ X-Internal-Token: <Gateway 발급 게시판 서비스 JWT>
 | 응답 | 의미 |
 | --- | --- |
 | `204 No Content` | 최초 연결 또는 동일한 글·파일·업로더로 재요청한 경우입니다. 두 경우 모두 본문이 없고 연결 행은 하나입니다. |
-| `400` | 필수 입력이 없거나 UUID 또는 JSON 형식이 잘못됐습니다. |
+| `400 INVALID_UPLOAD_INPUT` | 필수 입력·UUID·JSON이 잘못되었거나 게시글 첨부 5개 제한을 초과했습니다. |
 | `401` | 서비스 토큰이 없거나 유효하지 않습니다. |
 | `403` | 토큰의 호출자 또는 첨부 연결 권한이 일치하지 않습니다. |
 | `404 NOT_FOUND` | 연결할 수 있는 파일을 찾지 못했습니다. 파일이 없거나 다른 사용자의 파일이거나 이미 포기된 경우, 게시글용으로 완료된 파일이 아닌 경우가 포함됩니다. |
+| `409 IDEMPOTENCY_CONFLICT` | 같은 작업 키를 다른 작업 종류·게시글·입력값에 사용했습니다. |
 | `409 MEDIA_IN_USE` | 파일에 다른 연결이 있어 기존 연결을 보존합니다. |
 | `503` | 인증 구성이 준비되지 않았거나 저장소를 사용할 수 없습니다. 인증이 준비되지 않으면 연결 쓰기 전에 종료합니다. |
 
-응답을 받지 못한 게시판은 같은 글·파일·업로더로 다시 요청할 수 있습니다. 미디어는 연결을 기록하고, 글 공개는 게시판이 `204`를 확인한 뒤 처리합니다. 실제 연동에는 Gateway의 게시판 인증 및 서비스 토큰 발급과 게시판 호출 구현이 필요합니다.
+게시판은 게시글별 저장 순서로 LINK(단건 추가), REPLACE(목록 변경), RETAIN(보관)을 전송합니다. 각 작업의 `Idempotency-Key`는 영문·숫자·점·밑줄·하이픈 1~128자이며 세 경로에서 공유합니다. Media는 작업 종류·게시글·입력 UUID와 목록 순서를 비교합니다. 같은 키와 입력이면 최초 결과를 재현합니다. HTTP 바인딩에 실패하면 작업을 기록하기 전에 거절합니다.
 
-단건 POST는 기존 게시글 작성 호출과 호환되도록 기존 입력 포트와 저장 어댑터의 트랜잭션 경계를 유지합니다. POST와 PUT은 같은 게시글 잠금을 사용하되, PUT은 전체 목록을 한 단위로 검증하고 반영하는 별도 입력 포트를 사용합니다.
+- 게시판은 204를 완료로 처리하고 통신 오류·5xx에는 같은 키와 입력으로 재시도합니다. 오류 응답의 `code`와 상태를 함께 확인합니다. `400 INVALID_UPLOAD_INPUT`, `404 NOT_FOUND`, `409 MEDIA_IN_USE`는 미적용 실패로 종료합니다. 인증 오류·키 충돌·알 수 없는 응답은 보류합니다.
+- Media는 단건 추가(LINK) 시 게시글을 잠근 뒤 기존 첨부 수를 확인합니다. 목록 변경(REPLACE) 시에는 서비스에서 게시글 잠금을 얻기 전에 요청 목록이 5개 이하인지 검증합니다. 작업 결과와 첨부 변경은 같은 트랜잭션에서 기록합니다. 구버전의 키 없는 호출은 허용하지만 작업 결과 재현과 게시글 해제 사진 자동 삭제는 지원하지 않습니다.
 
 ### 최종 목록 동기화
 
 `PUT /api/internal/posts/{postId}/attachments`는 단건 POST와 같은 서비스 토큰을 사용합니다. `uploaderId`와 `mediaIds`가 필요합니다. 예를 들어 `{"uploaderId":"33333333-3333-4333-8333-333333333333","mediaIds":["22222222-2222-4222-8222-222222222222"]}`를 보냅니다. `mediaIds`는 최종 순서로 최대 5개를 받으며, 누락·null·중복·잘못된 UUID·5개 초과는 `400 INVALID_UPLOAD_INPUT`입니다. 기존 단건 POST의 계약은 유지합니다.
 
-미디어는 기존 연결과 요청 미디어의 소유권을 확인한 뒤 추가·해제·정렬을 한 트랜잭션에 반영합니다. 성공은 본문 없는 204이며, 실패하면 기존 연결과 순서가 유지됩니다. 동일한 목록을 연달아 보내면 결과가 같습니다. 빈 배열은 전체 해제이며 게시글 소프트 삭제 후에도 사용할 수 있습니다. 삭제 후 늦게 도착한 별도 수정 요청의 재연결 방지는 후속 과제입니다.
+미디어는 기존 연결과 요청 미디어의 소유권을 확인한 뒤 추가·해제·정렬을 한 트랜잭션에 반영합니다. 성공은 본문 없는 204이며, 실패하면 기존 연결과 순서가 유지됩니다. 빈 배열은 마지막 사진까지 모두 해제하는 일반 수정입니다. 해제한 사진은 조회와 재연결에서 제외되며 해제 시각은 Media가 기록합니다.
 
-해제된 미디어는 사용 종료로 기록되어 조회와 재연결에서 제외됩니다. 원본 삭제 안전성과 신고 증거 보관 기준을 확인할 때까지 S3 원본을 보존합니다.
+게시글 소프트 삭제 시 게시판은 즉시 글 접근을 차단하고 선행 첨부 작업을 처리한 뒤 같은 서비스 토큰으로 `PUT /api/internal/posts/{postId}/attachments/retention`을 보냅니다. Media는 보관 후 기존 첨부를 유지하고 새 첨부 변경을 거절합니다. 보관 전 성공한 작업을 같은 키와 내용으로 재전송하면 기존 204를 반환합니다.
 
 ## 게시글 첨부 목록
 
@@ -267,7 +276,20 @@ X-Internal-Token: <Gateway 발급 게시판 서비스 JWT>
 
 기존 V1 DB에서 [07-post-attachment-order.sql](deploy/sql/media-v1/07-post-attachment-order.sql)을 앱 배포 전에 적용합니다. 이 증분은 `media_attachment.sort_order`와 InnoDB의 `post_attachment_lock`을 추가하며, 정렬값이 비어 있는 기존 POST 첨부에만 첨부 ID를 채웁니다. 재실행할 수 있으며 이미 설정된 순서는 유지됩니다. 적용 후 두 구조와 기존 정렬을 확인합니다.
 
-미디어 DB 계정에는 기존 접근 권한과 함께 `media_attachment`의 `UPDATE`·`DELETE`, `post_attachment_lock`의 `INSERT`·`UPDATE`가 필요합니다. `SHOW GRANTS`로 실제 계정을 확인합니다. 모든 Media 쓰기 인스턴스가 새 버전으로 전환되고 PUT·GET과 Board의 삭제 작업 테이블·활성화 조건을 확인한 뒤 Board의 교체 설정을 켭니다.
+### #106 사진 보관 및 정리 증분 적용
+
+자동 배포가 시작되는 main 머지 전에 V1 DB의 기존 증분(회원 상태 06, 게시글 잠금 07 포함)을 확인하고 다음 SQL을 순서대로 적용합니다.
+
+1. [09-post-photo-retention.sql](deploy/sql/media-v1/09-post-photo-retention.sql) — 게시글 보관 여부
+2. [10-photo-cleanup.sql](deploy/sql/media-v1/10-photo-cleanup.sql) — 해제 근거와 배치 실행권
+3. [11-post-attachment-operation.sql](deploy/sql/media-v1/11-post-attachment-operation.sql) — 게시판 작업 키와 처리 결과
+4. [12-member-photo-release.sql](deploy/sql/media-v1/12-member-photo-release.sql) — 회원 사진 연결 재사용 여부(`media_attachment.member_reused`)와 접근 차단 기준 오프셋(`media_photo_cleanup.blocked_profile_offset`)
+
+`SHOW GRANTS`로 기존 권한 외에 `media_attachment`의 UPDATE·DELETE와 `post_attachment_lock`, `media_photo_cleanup`, `post_attachment_operation`의 SELECT·INSERT·UPDATE를 확인합니다. 모든 Media 인스턴스를 전환한 뒤 회원·반려동물 내부 PUT·GET의 `data.attachmentId` 응답을 확인합니다. 게시판 워커 전환 전 Gateway의 작업 키 전달, 구버전 워커 중지, 기존 빈 목록 PUT의 대기·진행·처리 내역과 보관 대상을 대조합니다.
+
+`media.photo-cleanup.enabled`는 기본 비활성입니다. 신규 명시적 포기, 키가 있는 게시글 목록 해제, 회원 해제 기록이 있는 JPEG·PNG·WebP만 각 확정 시각부터 24시간 후 정리합니다. 기존 포기 기록·미연결 방치 파일·MP4는 제외합니다. 회원 사진은 탈퇴하지 않은 회원의 스냅샷에서 현재 사진이 아님을 확인하고 재사용되지 않은 연결만 선점 시 해제합니다.
+
+활성화 전 구버전 회원 PUT과 미반영 이벤트, 신고 증거 보관 조건, 버킷 버전 관리와 `s3:GetBucketVersioning`을 포함한 S3 권한을 확인하고 별도 승인을 받습니다. 배치는 선점 시 삭제 조건을 다시 확인합니다. 버전 관리가 활성화 또는 중지된 버킷이나 버전 ID가 있는 객체는 삭제를 보류합니다. S3 삭제 또는 객체 부재 확인 후에만 `deleted_at`을 기록하고 실패하면 5분 실행권 만료 후 재시도합니다.
 
 ## 테스트 코드 개발 참고
 

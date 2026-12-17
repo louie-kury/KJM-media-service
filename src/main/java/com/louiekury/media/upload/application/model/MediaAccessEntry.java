@@ -14,6 +14,7 @@ public final class MediaAccessEntry {
     private final String objectKey;
     private final String targetType;
     private final UUID targetId;
+    private final UUID attachmentId;
 
     public boolean isPetProfilePhotoOf(UUID petId) {
         return petId != null && petId.equals(targetId) && "PET".equals(targetType)

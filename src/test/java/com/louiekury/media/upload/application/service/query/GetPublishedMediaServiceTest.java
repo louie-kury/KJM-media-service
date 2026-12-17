@@ -8,8 +8,8 @@ import com.louiekury.media.upload.application.model.PostMediaAccess;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import com.louiekury.media.upload.application.port.out.GetPetMediaAccessPort.PetMediaAccess;
 import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
-import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.port.out.MemberProfilePhotoStorePort;
+import com.louiekury.media.upload.application.service.MediaAccess;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -71,7 +71,7 @@ class GetPublishedMediaServiceTest {
         var current = new AtomicBoolean();
         var detail = UploadMediaResultDto
             .of(mediaId, "file.jpg", "image/jpeg", 1, MediaUsage.MEMBER_PROFILE, Instant.EPOCH);
-        var profile = new MediaAccessEntry(detail, accountId, "file-key", "PROFILE", accountId);
+        var profile = new MediaAccessEntry(detail, accountId, "file-key", "PROFILE", accountId, UUID.randomUUID());
         var profiles = profileState((target, file) -> {
             assertEquals(accountId, target);
             assertEquals(mediaId, file);
@@ -102,7 +102,7 @@ class GetPublishedMediaServiceTest {
         var detail = UploadMediaResultDto
             .of(mediaId, "file.jpg", "image/jpeg", 1, MediaUsage.PET_PROFILE, Instant.EPOCH);
         var service = new GetPublishedMediaService(
-            store(new MediaAccessEntry(detail, ownerId, "file-key", "PET", petId)),
+            store(new MediaAccessEntry(detail, ownerId, "file-key", "PET", petId, UUID.randomUUID())),
             (post, photo, viewer) -> fail(),
             profileState((account, photo) -> fail()),
             (target, photo, viewer) -> {
@@ -145,31 +145,11 @@ class GetPublishedMediaServiceTest {
 
     private MediaAccessEntry entry(MediaUsage usage, String targetType, UUID targetId) {
         var detail = UploadMediaResultDto.of(mediaId, "file.jpg", "image/jpeg", 1, usage, Instant.EPOCH);
-        return new MediaAccessEntry(detail, UUID.randomUUID(), "file-key", targetType, targetId);
+        return new MediaAccessEntry(detail, UUID.randomUUID(), "file-key", targetType, targetId, null);
     }
 
-    private MediaAccessStorePort store(MediaAccessEntry entry) {
-        return new MediaAccessStorePort() {
-            @Override
-            public Optional<MediaAccessEntry> find(UUID id) {
-                return Optional.of(entry);
-            }
-
-            @Override
-            public UploadMediaResultDto attachProfile(UUID id, UUID accountId) {
-                return fail();
-            }
-
-            @Override
-            public void abandon(UUID id, UUID uploaderId) {
-                fail();
-            }
-
-            @Override
-            public void attachPost(UUID id, UUID uploaderId, UUID targetId) {
-                fail();
-            }
-        };
+    private MediaAccess store(MediaAccessEntry entry) {
+        return id -> Optional.of(entry);
     }
 
     private MemberProfilePhotoStorePort profileState(BiPredicate<UUID, UUID> current) {
@@ -191,7 +171,8 @@ class GetPublishedMediaServiceTest {
                 boolean withdrawn,
                 UUID eventId,
                 int partition,
-                long offset
+                long offset,
+                java.time.Instant occurredAt
             ) {
                 fail();
             }

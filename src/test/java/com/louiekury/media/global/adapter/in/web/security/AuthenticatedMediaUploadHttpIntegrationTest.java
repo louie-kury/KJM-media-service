@@ -15,14 +15,21 @@ import com.louiekury.media.storage.application.port.out.GetMediaObjectPort;
 import com.louiekury.media.upload.application.model.DirectUploadSession;
 import com.louiekury.media.upload.application.model.MediaAccessEntry;
 import com.louiekury.media.upload.application.model.PostMediaAccess;
+import com.louiekury.media.upload.application.port.in.command.AbandonMediaUseCase;
+import com.louiekury.media.upload.application.port.in.command.AttachPostMediaUseCase;
+import com.louiekury.media.upload.application.port.in.command.ManageProfilePhotoUseCase;
+import com.louiekury.media.upload.application.port.in.command.PostAttachmentOperationUseCase;
+import com.louiekury.media.upload.application.port.in.command.RetainPostPhotosUseCase;
 import com.louiekury.media.upload.application.port.in.command.UploadMediaUseCase;
+import com.louiekury.media.upload.application.port.in.dto.ProfilePhotoAttachmentResultDto;
+import com.louiekury.media.upload.application.port.in.dto.SyncPostAttachmentsRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaRequestDto;
 import com.louiekury.media.upload.application.port.in.dto.UploadMediaResultDto;
 import com.louiekury.media.upload.application.port.out.DirectUploadSessionPort;
 import com.louiekury.media.upload.application.port.out.GetPostMediaAccessPort;
-import com.louiekury.media.upload.application.port.out.MediaAccessStorePort;
 import com.louiekury.media.upload.application.port.out.PresignDirectUploadPort;
 import com.louiekury.media.upload.application.port.out.PublishDirectMediaPort;
+import com.louiekury.media.upload.application.service.MediaAccess;
 import com.louiekury.media.validation.adapter.out.file.MediaContentSignatureAdapter;
 import com.louiekury.media.validation.application.createmediavalidation.CreateMediaValidationService;
 import java.io.ByteArrayInputStream;
@@ -80,6 +87,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AuthenticatedMediaUploadHttpIntegrationTest {
     private static final UUID ACCOUNT_ID = UUID.fromString("bba06f5a-c858-40c3-acd3-6db40831cd48");
     private static final UUID MEDIA_ID = UUID.fromString("ffe25d38-098b-4aae-9680-c92078d3df88");
+    private static final UUID PROFILE_ATTACHMENT_ID = UUID.fromString("903537c0-b135-4870-898d-b2eac6015c62");
     private static final String BOUNDARY = "test-multipart-boundary";
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 1, 2};
     private static final byte[] MP4 = {0, 0, 0, 20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0, 'i', 's', 'o',
@@ -88,6 +96,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
     private static final AtomicReference<MediaAccessEntry> ENTRY = new AtomicReference<>();
     private static final Map<UUID, UUID> ATTACHMENTS = new ConcurrentHashMap<>();
     private static final AtomicInteger ATTACHMENT_ATTEMPTS = new AtomicInteger();
+    private static final AtomicReference<UUID> RETAINED_POST = new AtomicReference<>();
     private static final AtomicBoolean MEDIA_ABANDONED = new AtomicBoolean();
     private static final AtomicReference<PostMediaAccess> ACCESS = new AtomicReference<>();
     private static final AtomicInteger OBJECT_READS = new AtomicInteger();
@@ -142,7 +151,8 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         return new SpringApplicationBuilder(MediaApplication.class).initializers(app -> {
             var registry = (BeanDefinitionRegistry) app.getBeanFactory();
             registerDirectUploadFixtures(registry);
-            primary(registry, MediaAccessStorePort.class, ReadStore::new);
+            primary(registry, ReadStore.class, ReadStore::new);
+            primary(registry, RetainPostPhotosUseCase.class, () -> RETAINED_POST::set);
             primary(registry, GetPostMediaAccessPort.class, () -> (postId, mediaId, viewerId) -> {
                 assertEquals(POST_ID, postId);
                 assertEquals(MEDIA_ID, mediaId);
@@ -218,6 +228,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         ENTRY.set(null);
         ATTACHMENTS.clear();
         ATTACHMENT_ATTEMPTS.set(0);
+        RETAINED_POST.set(null);
         MEDIA_ABANDONED.set(false);
         OBJECT_READS.set(0);
         OBJECT_CLOSED.set(null);
@@ -425,9 +436,38 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         }
     }
 
-    private static final class ReadStore implements MediaAccessStorePort {
+    private static final class ReadStore
+        implements
+            MediaAccess,
+            AbandonMediaUseCase,
+            AttachPostMediaUseCase,
+            PostAttachmentOperationUseCase,
+            ManageProfilePhotoUseCase {
         @Override
-        public UploadMediaResultDto attachProfile(UUID mediaId, UUID accountId) {
+        public void link(String key, UUID postId, UUID mediaId, UUID uploaderId) {
+            assertEquals("board-1", key);
+            attachPostMedia(postId, mediaId, uploaderId);
+        }
+
+        @Override
+        public void retain(String key, UUID postId) {
+            assertEquals("board-3", key);
+            RETAINED_POST.set(postId);
+        }
+
+        @Override
+        public void replace(String key, SyncPostAttachmentsRequestDto request) {
+            assertEquals("board-2", key);
+            assertEquals(POST_ID, request.getPostId());
+            assertEquals(ACCOUNT_ID, request.getUploaderId());
+            ATTACHMENT_ATTEMPTS.incrementAndGet();
+            throw new BusinessException(
+                request.getMediaIds().size() == 6 ? ErrorCode.INVALID_UPLOAD_INPUT : ErrorCode.IDEMPOTENCY_CONFLICT
+            );
+        }
+
+        @Override
+        public ProfilePhotoAttachmentResultDto attach(UUID accountId, UUID mediaId) {
             var entry = find(mediaId).orElseThrow();
             ENTRY
                 .set(
@@ -436,10 +476,11 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                         entry.getUploaderId(),
                         entry.getObjectKey(),
                         "PROFILE",
-                        accountId
+                        accountId,
+                        PROFILE_ATTACHMENT_ID
                     )
                 );
-            return entry.getDetail();
+            return new ProfilePhotoAttachmentResultDto(entry.getDetail(), PROFILE_ATTACHMENT_ID);
         }
 
         @Override
@@ -448,7 +489,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         }
 
         @Override
-        public void attachPost(UUID mediaId, UUID uploaderId, UUID postId) {
+        public void attachPostMedia(UUID postId, UUID mediaId, UUID uploaderId) {
             ATTACHMENT_ATTEMPTS.incrementAndGet();
             find(mediaId)
                 .filter(
@@ -463,7 +504,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         }
 
         @Override
-        public void abandon(UUID mediaId, UUID uploaderId) {
+        public void abandonMedia(UUID mediaId, UUID uploaderId) {
             var entry = ENTRY.get();
             if (!MEDIA_ID.equals(mediaId) || entry == null || !entry.getUploaderId().equals(uploaderId)) {
                 throw new BusinessException(ErrorCode.NOT_FOUND);
@@ -483,7 +524,16 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         var data = UploadMediaResultDto
             .of(MEDIA_ID, "photo.png", "image/png", PNG.length, usage, Instant.parse("2026-12-01T00:00:00Z"));
         ENTRY
-            .set(new MediaAccessEntry(data, ACCOUNT_ID, "post-image", linked ? "POST" : null, linked ? POST_ID : null));
+            .set(
+                new MediaAccessEntry(
+                    data,
+                    ACCOUNT_ID,
+                    "post-image",
+                    linked ? "POST" : null,
+                    linked ? POST_ID : null,
+                    null
+                )
+            );
     }
 
     @Test
@@ -669,7 +719,12 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         assertEquals("image/png", data.path("contentType").asText());
         assertEquals("/media-service/api/media/" + MEDIA_ID + "/file", data.path("fileUrl").asText());
         assertTrue(data.path("fileSize").isNumber());
-        assertEquals(5, data.size());
+        assertEquals(PROFILE_ATTACHMENT_ID.toString(), data.path("attachmentId").asText());
+        assertEquals(6, data.size());
+
+        var repeated = send(HttpRequest.newBuilder(uri).header("X-Internal-Token", member).PUT(put));
+        assertEquals(200, repeated.statusCode(), repeated.body());
+        assertEquals(data, json.readTree(repeated.body()).path("data"));
 
         var read = send(HttpRequest.newBuilder(uri).header("X-Internal-Token", member).GET());
         assertEquals(200, read.statusCode(), read.body());
@@ -849,6 +904,72 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         assertEquals(0, ATTACHMENT_ATTEMPTS.get());
     }
 
+    @Test
+    @DisplayName("게시글 작업 키를 입력 포트에 전달하고 개수 초과와 키 충돌 응답을 구분한다")
+    void forwardsKeyedPostOperationsAndMapsRejectedRequests() throws Exception {
+        publishEntry(false);
+        URI server = serverUri(context);
+        String token = boardServiceToken("board-service", "post-attachments:link");
+        var link = attachmentRequest(server, POST_ID, attachmentBody(MEDIA_ID, ACCOUNT_ID))
+            .header("X-Internal-Token", token)
+            .header("Idempotency-Key", "board-1");
+        assertEquals(204, send(link).statusCode());
+        assertEquals(Map.of(MEDIA_ID, POST_ID), ATTACHMENTS);
+        for (int size : List.of(6, 5)) {
+            String ids = java.util.stream.IntStream
+                .range(0, size)
+                .mapToObj(index -> "\"" + new UUID(0, index) + "\"")
+                .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+            var response = send(
+                replacementRequest(server, POST_ID, replacementBody(ids))
+                    .header("X-Internal-Token", token)
+                    .header("Idempotency-Key", "board-2")
+            );
+            assertEquals(size == 6 ? 400 : 409, response.statusCode(), response.body());
+            assertEquals(
+                size == 6 ? "INVALID_UPLOAD_INPUT" : "IDEMPOTENCY_CONFLICT",
+                JsonMapper.builder().build().readTree(response.body()).path("code").asString()
+            );
+        }
+        assertEquals(3, ATTACHMENT_ATTEMPTS.get());
+        var retention = HttpRequest
+            .newBuilder(server.resolve("/api/internal/posts/" + POST_ID + "/attachments/retention"))
+            .header("X-Internal-Token", token)
+            .header("Idempotency-Key", "board-3")
+            .PUT(HttpRequest.BodyPublishers.noBody());
+        assertEquals(204, send(retention).statusCode());
+        assertEquals(POST_ID, RETAINED_POST.get());
+    }
+
+    @Test
+    @DisplayName("원본 보관은 빈 목록 변경과 별개이며 게시판 서비스 인증이 필요하다")
+    void requiresBoardServiceForRetention() throws Exception {
+        URI uri = serverUri(context).resolve("/api/internal/posts/" + POST_ID + "/attachments/retention");
+        HttpRequest.BodyPublisher body = HttpRequest.BodyPublishers.noBody();
+        assertEquals(401, send(HttpRequest.newBuilder(uri).PUT(body)).statusCode());
+        assertEquals(
+            403,
+            send(
+                HttpRequest
+                    .newBuilder(uri)
+                    .header("X-Internal-Token", boardServiceToken("board-service", "profile-photos:manage"))
+                    .PUT(body)
+            ).statusCode()
+        );
+        assertNull(RETAINED_POST.get());
+
+        var accepted = send(
+            HttpRequest
+                .newBuilder(uri)
+                .header("X-Internal-Token", boardServiceToken("board-service", "post-attachments:link"))
+                .PUT(body)
+        );
+        assertEquals(204, accepted.statusCode(), accepted.body());
+        assertTrue(accepted.body().isEmpty());
+        assertEquals(POST_ID, RETAINED_POST.get());
+        assertEquals(0, ATTACHMENT_ATTEMPTS.get());
+    }
+
     private static HttpRequest.Builder replacementRequest(URI server, UUID postId, String body) {
         return HttpRequest
             .newBuilder(server.resolve("/api/internal/posts/" + postId + "/attachments"))
@@ -930,6 +1051,9 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
         var metadata = send(authenticated(HttpRequest.newBuilder(detail)));
         assertEquals(200, metadata.statusCode());
         assertMediaDetail(metadata.body(), "photo.png", "POST_ATTACHMENT");
+        assertTrue(
+            JsonMapper.builder().build().readTree(metadata.body()).path("data").path("attachmentId").isMissingNode()
+        );
         var objectClosed = new CountDownLatch(1);
         var closeCount = new AtomicInteger();
         OBJECT_CLOSED.set(() -> {
@@ -992,7 +1116,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                 MediaUsage.POST_ATTACHMENT,
                 Instant.parse("2026-12-01T00:00:00Z")
             );
-        ENTRY.set(new MediaAccessEntry(data, ACCOUNT_ID, "post-video", "POST", POST_ID));
+        ENTRY.set(new MediaAccessEntry(data, ACCOUNT_ID, "post-video", "POST", POST_ID, null));
         ACCESS.set(PostMediaAccess.PRIVATE);
         URI file = URI.create(uploadUri + "/" + MEDIA_ID + "/file");
         assertEquals(404, send(HttpRequest.newBuilder(file)).statusCode());
@@ -1069,7 +1193,7 @@ class AuthenticatedMediaUploadHttpIntegrationTest {
                 MediaUsage.POST_ATTACHMENT,
                 Instant.parse("2026-12-01T00:00:00Z")
             );
-        ENTRY.set(new MediaAccessEntry(detail, ACCOUNT_ID, "post-video", null, null));
+        ENTRY.set(new MediaAccessEntry(detail, ACCOUNT_ID, "post-video", null, null, null));
     }
 
     private static final class InterruptedMediaStream extends InputStream {
